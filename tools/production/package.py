@@ -110,7 +110,10 @@ def main():
     for partition,filename in [('BOOTIMG','boot.img'),('ANDROID','system.img'),('USRDATA','userdata.img')]:
         entry={'target_partition':partition,'source':filename if a.public else str(a.stock/filename),'size_bytes':(a.stock/filename).stat().st_size,'sha256':digest(a.stock/filename),'kind':'owner-proven FM factory source; not personalized Android backup'}
         if filename!='boot.img':
-            identity=sparse_identity(a.stock/filename);entry['expanded_bytes']=identity['expanded_bytes'];entry['dont_care_policy']='stock holes are unspecified; no whole expanded readback hash asserted'
+            if (a.stock/filename).open('rb').read(4)==b'\x3a\xff\x26\xed':
+                identity=sparse_identity(a.stock/filename);entry['expanded_bytes']=identity['expanded_bytes'];entry['dont_care_policy']='stock holes are unspecified; no whole expanded readback hash asserted'
+            else:  # a raw (already expanded) stock image, as the y1-community release ships system.img
+                entry['expanded_bytes']=entry['size_bytes'];entry['dont_care_policy']='raw stock image; whole image hash asserted'
         restoration.append(entry)
     shutil.copyfile(PROJECT/'docs/architecture/production-partitions.json',out/'metadata/partitions.json')
     partition_map=json.loads((out/'metadata/partitions.json').read_text())
