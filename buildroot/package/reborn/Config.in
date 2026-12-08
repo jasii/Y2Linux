@@ -8,6 +8,7 @@ config BR2_PACKAGE_REBORN
 	select BR2_PACKAGE_SQLITE
 	select BR2_PACKAGE_ALSA_LIB
 	select BR2_PACKAGE_DBUS
+	select BR2_PACKAGE_OPENSSL
 	select BR2_PACKAGE_UTIL_LINUX_LIBBLKID
 	help
 	  Native Rust Reborn Baseline 01. Requires pre-provisioned Rust 1.99.0
