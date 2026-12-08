@@ -9,7 +9,13 @@ from tools.production.application import receipt as reborn_application
 PROJECT=Path(__file__).resolve().parents[2]
 BUILDROOT_SOURCE=PROJECT/'.cache/sources' / ('buildroot-' + json.loads((PROJECT/'buildroot/inputs.lock.json').read_text())['version'])
 STOCK=Path('/home/luca/Dokumente/Code/Y2Player/y2_v3.2.0_FM-20260813')
-RESTORE={'boot.img':'5ef1bdf28481ee0bf5f3528c1ddd91cf3f4d2d5f39e4d0ea049a8137a30f6af6','system.img':'5a7a92f3a95374f31abe8b3ddbd68c5c2ce5677547db3d1cbc21653d24c76989','userdata.img':'552e325ecf2faffeb9351022147bbfda3b7cebe25df491b2d732e85c5c68f27c'}
+# Accepted stock restore sources. system.img also accepts the y1-community 3.2.0-fm release copy
+# (5ce2c81d...): the same 2026-08-13 Y2 build (ro.build.date, model Y2), 2 free trailing blocks
+# short of its 209920-block filesystem, fits ANDROID (0x33400000). Only the restore record uses it.
+RESTORE={'boot.img':{'5ef1bdf28481ee0bf5f3528c1ddd91cf3f4d2d5f39e4d0ea049a8137a30f6af6'},
+         'system.img':{'5a7a92f3a95374f31abe8b3ddbd68c5c2ce5677547db3d1cbc21653d24c76989',
+                       '5ce2c81d39bba023dcad2ce99a794539d71bc5d57cc88a7a88ac26bfdc607b60'},
+         'userdata.img':{'552e325ecf2faffeb9351022147bbfda3b7cebe25df491b2d732e85c5c68f27c'}}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--build',type=Path,default=PROJECT/'out/y2linux-production-build-v1-r6');p.add_argument('--output',type=Path,default=PROJECT/'out/y2linux-production-v1-r6');p.add_argument('--public-key',type=Path,default=Path.home()/'.ssh/y2linux_ed25519.pub',help='existing owner public key; never generates an identity');p.add_argument('--stock',type=Path,default=STOCK,help='unpacked stock Innioasis Y2 FM firmware folder: boot.img, system.img, userdata.img, MT6582_Android_scatter.txt');p.add_argument('--data-template',type=Path,help='reuse a verified layout-1 data template unchanged');p.add_argument('--public',action='store_true',help='RELEASE-49 public package: no SSH key, no local paths, one scatter with RECOVERY');a=p.parse_args()
@@ -27,7 +33,7 @@ def main():
     require(versions['build_git_commit']==head and (a.build/'kernel-source-commit').read_text().strip()==head,'build commit mismatch')
     require(not subprocess.check_output(['git','status','--porcelain'],cwd=PROJECT,text=True).strip(),'release packaging requires committed source')
     out.mkdir();(out/'metadata').mkdir()
-    for name,expected in RESTORE.items():require(digest(a.stock/name)==expected,'restore source changed: '+name)
+    for name,expected in RESTORE.items():require(digest(a.stock/name) in expected,'restore source changed: '+name)
     stock=(a.stock/'MT6582_Android_scatter.txt').read_text();require(digest(a.stock/'MT6582_Android_scatter.txt')==STOCK_SCATTER_SHA256,'scatter identity')
     # Keep host sparse allocation while copying the raw ext4 image.
     subprocess.run(['cp','--sparse=always',str((a.build/'buildroot/images/rootfs.ext4').resolve()),str(out/'Y2ROOT.img')],check=True)
@@ -102,7 +108,7 @@ def main():
         shutil.copyfile(a.build/'RECOVERY.img',out/'RECOVERY.img')
     restoration=[]
     for partition,filename in [('BOOTIMG','boot.img'),('ANDROID','system.img'),('USRDATA','userdata.img')]:
-        entry={'target_partition':partition,'source':filename if a.public else str(a.stock/filename),'size_bytes':(a.stock/filename).stat().st_size,'sha256':RESTORE[filename],'kind':'owner-proven FM factory source; not personalized Android backup'}
+        entry={'target_partition':partition,'source':filename if a.public else str(a.stock/filename),'size_bytes':(a.stock/filename).stat().st_size,'sha256':digest(a.stock/filename),'kind':'owner-proven FM factory source; not personalized Android backup'}
         if filename!='boot.img':
             identity=sparse_identity(a.stock/filename);entry['expanded_bytes']=identity['expanded_bytes'];entry['dont_care_policy']='stock holes are unspecified; no whole expanded readback hash asserted'
         restoration.append(entry)
