@@ -6,7 +6,7 @@ REBORN_VERSION = $(shell python3 "$(BR2_EXTERNAL_Y2LINUX_PATH)/../tools/producti
 REBORN_SITE_METHOD = local
 REBORN_LICENSE = MIT, OFL-1.1 (Open Sans glyph data in the binary; Open Sans, Noto and Pixelify Sans fonts of the shipped skins), Bitstream-Vera (DejaVu fonts of the Luna XP skin), CC0-1.0 (Luna XP skin pictures), MIT (AutoEq headphone profiles)
 REBORN_LICENSE_FILES = LICENSE assets/fonts/OpenSans-OFL.txt skins/classic/fonts/OpenSans-OFL.txt skins/paper/fonts/Noto-OFL.txt skins/bunny-bow/fonts/PixelifySans-OFL.txt skins/luna-xp/fonts/DejaVu-LICENSE.txt skins/luna-xp/LICENSE.txt assets/eq/LICENSE-AutoEq.txt
-REBORN_DEPENDENCIES = ffmpeg sqlite alsa-lib dbus mesa3d libdrm util-linux host-pkgconf
+REBORN_DEPENDENCIES = ffmpeg sqlite alsa-lib dbus mesa3d libdrm util-linux host-pkgconf openssl
 REBORN_CARGO ?= $(HOME)/.cargo/bin/cargo
 REBORN_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target --exclude=/out --exclude=/.git
 # legal-info would pack the whole build tree (Cargo target, ~2.6 GB). Reborn is
