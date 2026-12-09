@@ -1,0 +1,92 @@
+name: Build & Publish Y2Linux OTA Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.0.0-jasii.1)
+        required: true
+      title:
+        description: Release title
+        required: true
+      notes:
+        description: Short release notes
+        required: false
+        default: Custom Y2Linux + Y2Reborn build
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: [self-hosted, linux, x64, y2build]
+    steps:
+      - name: Determine release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+            TITLE="${{ github.event.inputs.title }}"
+            NOTES="${{ github.event.inputs.notes }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="Y2Linux ${GITHUB_REF_NAME}"
+            NOTES="Automated release for ${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+
+      - name: Build & sign OTA package in y2build
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          NOTES="${{ steps.meta.outputs.notes }}"
+          docker exec -u builder y2build bash -lc '
+            set -euo pipefail
+            git -C /work/Y2Reborn pull --ff-only origin main
+            git -C /work/Y2Linux fetch origin
+            git -C /work/Y2Linux checkout -f "${{ github.sha }}"
+            cd /work/Y2Linux
+            python3 tools/production/build.py --resume buildroot
+            rm -rf out/y2-reborn-release out/y2linux-platform-v1-build/data-seed-y2-reborn-release out/ota-release
+            python3 tools/production/package.py \
+              --build out/y2linux-platform-v1-build \
+              --output out/y2-reborn-release \
+              --public-key /work/y2linux_ed25519.pub \
+              --stock /work/stock/rom
+            python3 tools/update/package.py candidate out/y2-reborn-release \
+              --output out/ota-release \
+              --private ~/.local/share/y2linux/signing/jasii-release-20261208.key \
+              --key-id jasii-release-20261208 \
+              --rollback-allowed \
+              --notes "'"$NOTES"'"
+            python3 - <<PY
+import json, time
+from pathlib import Path
+import sys
+sys.path.insert(0, "/work/Y2Linux/tools/update")
+import package
+ota = Path("/work/Y2Linux/out/ota-release")
+manifest = json.loads((ota / "manifest.json").read_text())
+latest = package.index_entry(manifest, "'"$TAG"'")
+package.release_index(ota, latest, Path.home() / ".local/share/y2linux/signing/jasii-release-20261208.key", "jasii-release-20261208", int(time.time()))
+PY
+          '
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          TITLE="${{ steps.meta.outputs.title }}"
+          NOTES="${{ steps.meta.outputs.notes }}"
+          OTA="/mnt/nvme/y2build/work/Y2Linux/out/ota-release"
+          gh release delete "$TAG" --repo "${{ github.repository }}" --yes 2>/dev/null || true
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            "$OTA"/*
