@@ -59,10 +59,16 @@ jobs:
               --output out/y2-reborn-release \
               --public-key /work/y2linux_ed25519.pub \
               --stock /work/stock/rom
-            python3 tools/update/package.py candidate out/y2-reborn-release \
+            SEQ=$(python3 -c "import json; print(json.load(open('\''out/y2-reborn-release/metadata/versions.json'\''))['\''update_sequence'\''])")
+            python3 tools/update/package.py package \
+              --image out/y2-reborn-release/Y2ROOT.img \
+              --bootimg out/y2-reborn-release/BOOTIMG.img \
+              --recovery out/y2linux-platform-v1-build/RECOVERY.img \
+              --versions out/y2-reborn-release/metadata/versions.json \
               --output out/ota-release \
               --private ~/.local/share/y2linux/signing/jasii-release-20261208.key \
               --key-id jasii-release-20261208 \
+              --sequence "$SEQ" \
               --rollback-allowed \
               --notes "$NOTES"
             python3 -c "import json, os, sys, time; from pathlib import Path; sys.path.insert(0, '\''/work/Y2Linux/tools/update'\''); import package; ota = Path('\''/work/Y2Linux/out/ota-release'\''); manifest = json.loads((ota / '\''manifest.json'\'').read_text()); latest = package.index_entry(manifest, os.environ['\''TAG'\'']); package.release_index(ota, latest, Path.home() / '\''.local/share/y2linux/signing/jasii-release-20261208.key'\'', '\''jasii-release-20261208'\'', int(time.time()))"
