@@ -71,7 +71,7 @@ jobs:
               --sequence "$SEQ" \
               --rollback-allowed \
               --notes "$NOTES"
-            python3 -c "import os, sys, time; from pathlib import Path; sys.path.insert(0, '\''/work/Y2Linux/tools/update'\''); import package; ota = Path('\''/work/Y2Linux/out/ota-release'\''); raw = (ota / '\''manifest.json'\'').read_bytes(); latest = package.index_entry(raw, os.environ['\''TAG'\'']); package.release_index(ota, latest, Path.home() / '\''.local/share/y2linux/signing/jasii-release-20261208.key'\'', '\''jasii-release-20261208'\'', int(time.time()))"
+            python3 -c "import os, sys, time; from pathlib import Path; sys.path.insert(0, '\''/work/Y2Linux/tools/update'\''); import package; ota = Path('\''/work/Y2Linux/out/ota-release'\''); raw = (ota / '\''manifest.json'\'').read_bytes(); latest = package.index_entry(os.environ['\''TAG'\''], raw); package.release_index(ota, latest, Path.home() / '\''.local/share/y2linux/signing/jasii-release-20261208.key'\'', '\''jasii-release-20261208'\'', int(time.time()))"
           '
 
       - name: Publish GitHub Release
