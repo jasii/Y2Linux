@@ -52,7 +52,7 @@ jobs:
             git -C /work/Y2Linux fetch origin
             git -C /work/Y2Linux checkout -f "$SHA"
             cd /work/Y2Linux
-            python3 tools/production/build.py --resume buildroot
+            python3 tools/production/build.py --resume kernel
             rm -rf out/y2-reborn-release out/y2linux-platform-v1-build/data-seed-y2-reborn-release out/ota-release
             python3 tools/production/package.py \
               --build out/y2linux-platform-v1-build \
