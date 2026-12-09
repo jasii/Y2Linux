@@ -61,7 +61,7 @@ jobs:
               --stock /work/stock/rom
             export SEQ=$((21600 + ${{ github.run_number }} * 10))
             export VER="${TAG#v}"
-            python3 -c "import json, os; p='/work/Y2Linux/out/y2-reborn-release/metadata/versions.json'; d=json.loads(open(p).read()); d['release_version']=os.environ['VER']; d['update_sequence']=int(os.environ['SEQ']); open('/tmp/ota-versions.json','w').write(json.dumps(d))"
+            python3 -c "import json, os; p='\''/work/Y2Linux/out/y2-reborn-release/metadata/versions.json'\''; d=json.loads(open(p).read()); d['\''release_version'\'']=os.environ['\''VER'\'']; d['\''update_sequence'\'']=int(os.environ['\''SEQ'\'']); open('\''/tmp/ota-versions.json'\'','\''w'\'').write(json.dumps(d))"
             python3 tools/update/package.py package \
               --image out/y2-reborn-release/Y2ROOT.img \
               --bootimg out/y2-reborn-release/BOOTIMG.img \
