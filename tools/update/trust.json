@@ -18,6 +18,15 @@
       "minimum_sequence": 3500,
       "maximum_sequence": 2147483647,
       "allow_downgrade": false
+    },
+    {
+      "id": "jasii-release-20261208",
+      "purpose": "release",
+      "status": "active",
+      "public_key_hex": "04c5288decefe053cca0bf7148e9fadb22c520e48135fd0703eef01d85dab9ce",
+      "minimum_sequence": 1,
+      "maximum_sequence": 2147483647,
+      "allow_downgrade": true
     }
   ]
 }
