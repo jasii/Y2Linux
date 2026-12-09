@@ -1,3 +1,13 @@
+> [!CAUTION]
+> **USE AT YOUR OWN RISK.** I vibecoded the whole thing, so please be aware of that. This is a mostly personal fork of [SchulzCode/Y2Linux](https://github.com/SchulzCode/Y2Linux). I'm sharing it here for anybody who would like to try it or use any of the code as examples for the development of the original project, and I take no responsibility for your device breaking because of it.
+>
+> **I have no interest in local music playing and wanted a streaming device for myself from my self-hosted services. Please do not create any issues, feature requests, or contribute here. I will ignore them. Direct those to the original project. Thank you SchulzCode for Linux on the Y2!**
+
+## Fork Changes
+
+- Points OTA updates (`tools/update/channel.json`) and signing trust (`tools/update/trust.json`) to this fork's GitHub Releases (`jasii/Y2Linux`).
+- Packages [jasii/Y2Reborn](https://github.com/jasii/Y2Reborn) (HTTPS Web Setup, standalone SubWave, Immich photo casting, Jellyfin/Plex/Plezy video casting, and toggleable Wi-Fi SSH) via `.github/workflows/release.yml`.
+
 # Y2Linux
 
 **A new life for the Innioasis Y2.** Y2Linux replaces the player's stock Android system with a small, fast Linux
