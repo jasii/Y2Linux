@@ -10,9 +10,9 @@ on:
         description: Release title
         required: true
       notes:
-        description: Short release notes
+        description: Short release notes (the commit list since the last release is added)
         required: false
-        default: Custom Y2Linux + Y2Reborn build
+        default: ""
   push:
     tags:
       - 'v*'
@@ -33,9 +33,10 @@ jobs:
             NOTES="${{ github.event.inputs.notes }}"
           else
             TAG="${GITHUB_REF_NAME}"
-            TITLE="Y2Linux ${GITHUB_REF_NAME}"
-            NOTES="Automated release for ${GITHUB_REF_NAME}"
+            TITLE=""
+            NOTES=""
           fi
+          [ -n "$TITLE" ] || TITLE="Y2Linux $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
           echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
@@ -59,8 +60,14 @@ jobs:
               --output out/y2-reborn-release \
               --public-key /work/y2linux_ed25519.pub \
               --stock /work/stock/rom
-            export SEQ=$((21600 + ${{ github.run_number }} * 10))
-            export VER="${TAG#v}"
+            # The image carries the version and sequence committed in release.json (release.py bump);
+            # the OTA metadata must say the same, or the player keeps offering its own release.
+            export VER=$(python3 -c "import json; print(json.load(open('\''tools/production/release.json'\''))['\''release_version'\''])")
+            export SEQ=$(python3 -c "import json; print(json.load(open('\''tools/production/release.json'\''))['\''update_sequence'\''])")
+            if [ "v$VER" != "$TAG" ]; then
+              echo "release.json says $VER but the tag is $TAG: run tools/production/release.py bump first" >&2
+              exit 1
+            fi
             python3 -c "import json, os; p='\''/work/Y2Linux/out/y2-reborn-release/metadata/versions.json'\''; d=json.loads(open(p).read()); d['\''release_version'\'']=os.environ['\''VER'\'']; d['\''update_sequence'\'']=int(os.environ['\''SEQ'\'']); open('\''/tmp/ota-versions.json'\'','\''w'\'').write(json.dumps(d))"
             python3 tools/update/package.py package \
               --image out/y2-reborn-release/Y2ROOT.img \
@@ -83,6 +90,34 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           TITLE="${{ steps.meta.outputs.title }}"
           NOTES="${{ steps.meta.outputs.notes }}"
+          WORK="/mnt/nvme/y2build/work"
+          # What's New on the player shows the text before the github-only marker: the notes and the
+          # commits of both repositories since the previous release (recorded after the marker).
+          PREV_BODY=$(gh release view --repo "${{ github.repository }}" --json body --jq .body 2>/dev/null || true)
+          PREV_REBORN=$(printf '%s\n' "$PREV_BODY" | sed -n 's/^Reborn commit: \([0-9a-f]\{7,40\}\).*/\1/p' | head -1)
+          PREV_LINUX=$(printf '%s\n' "$PREV_BODY" | sed -n 's/^Y2Linux commit: \([0-9a-f]\{7,40\}\).*/\1/p' | head -1)
+          REBORN_HEAD=$(git -C "$WORK/Y2Reborn" rev-parse HEAD)
+          LINUX_HEAD=$(git -C "$WORK/Y2Linux" rev-parse HEAD)
+          changes() {
+            if [ -n "$2" ] && git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
+              git -C "$1" log --no-merges --format='- %s' "$2..HEAD"
+            else
+              git -C "$1" log --no-merges --format='- %s' -15 HEAD
+            fi
+          }
+          BODY_FILE=$(mktemp)
+          {
+            [ -z "$NOTES" ] || printf '%s\n\n' "$NOTES"
+            echo "## Player"
+            changes "$WORK/Y2Reborn" "$PREV_REBORN"
+            echo
+            echo "## System"
+            changes "$WORK/Y2Linux" "$PREV_LINUX"
+            echo
+            echo "<!-- github-only -->"
+            echo "Reborn commit: $REBORN_HEAD"
+            echo "Y2Linux commit: $LINUX_HEAD"
+          } > "$BODY_FILE"
           OTA="/mnt/nvme/y2build/work/Y2Linux/out/ota-release"
           SPFT="/mnt/nvme/y2build/work/Y2Linux/out/y2-reborn-release"
           ZIPS="/tmp/y2-release-zips"
@@ -93,6 +128,6 @@ jobs:
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "$TITLE" \
-            --notes "$NOTES" \
+            --notes-file "$BODY_FILE" \
             "$OTA"/* "$ZIPS"/*.zip
-          rm -rf "$ZIPS"
+          rm -rf "$ZIPS" "$BODY_FILE"
