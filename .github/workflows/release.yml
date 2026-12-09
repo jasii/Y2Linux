@@ -96,13 +96,13 @@ jobs:
           PREV_BODY=$(gh release view --repo "${{ github.repository }}" --json body --jq .body 2>/dev/null || true)
           PREV_REBORN=$(printf '%s\n' "$PREV_BODY" | sed -n 's/^Reborn commit: \([0-9a-f]\{7,40\}\).*/\1/p' | head -1)
           PREV_LINUX=$(printf '%s\n' "$PREV_BODY" | sed -n 's/^Y2Linux commit: \([0-9a-f]\{7,40\}\).*/\1/p' | head -1)
-          REBORN_HEAD=$(git -C "$WORK/Y2Reborn" rev-parse HEAD)
-          LINUX_HEAD=$(git -C "$WORK/Y2Linux" rev-parse HEAD)
+          REBORN_HEAD=$(git -c safe.directory='*' -C "$WORK/Y2Reborn" rev-parse HEAD)
+          LINUX_HEAD=$(git -c safe.directory='*' -C "$WORK/Y2Linux" rev-parse HEAD)
           changes() {
-            if [ -n "$2" ] && git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
-              git -C "$1" log --no-merges --format='- %s' "$2..HEAD"
+            if [ -n "$2" ] && git -c safe.directory='*' -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
+              git -c safe.directory='*' -C "$1" log --no-merges --format='- %s' "$2..HEAD"
             else
-              git -C "$1" log --no-merges --format='- %s' -15 HEAD
+              git -c safe.directory='*' -C "$1" log --no-merges --format='- %s' -15 HEAD
             fi
           }
           BODY_FILE=$(mktemp)
