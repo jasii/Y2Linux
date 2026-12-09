@@ -82,9 +82,15 @@ jobs:
           TITLE="${{ steps.meta.outputs.title }}"
           NOTES="${{ steps.meta.outputs.notes }}"
           OTA="/mnt/nvme/y2build/work/Y2Linux/out/ota-release"
+          SPFT="/mnt/nvme/y2build/work/Y2Linux/out/y2-reborn-release"
+          ZIPS="/tmp/y2-release-zips"
+          rm -rf "$ZIPS" && mkdir -p "$ZIPS"
+          python3 -c "import pathlib, zipfile; ota=pathlib.Path('$OTA'); z=zipfile.ZipFile('$ZIPS/y2linux-$TAG-ota.zip','w',zipfile.ZIP_DEFLATED); [z.write(p, p.name) for p in sorted(ota.iterdir()) if p.is_file()]; z.close()"
+          python3 -c "import pathlib, zipfile; spft=pathlib.Path('$SPFT'); z=zipfile.ZipFile('$ZIPS/y2linux-$TAG-spft-preserve-data.zip','w',zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(spft)) for p in sorted(spft.rglob('*')) if p.is_file() and p.name != 'Y2DATA.img']; z.close()"
           gh release delete "$TAG" --repo "${{ github.repository }}" --yes 2>/dev/null || true
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "$TITLE" \
             --notes "$NOTES" \
-            "$OTA"/*
+            "$OTA"/* "$ZIPS"/*.zip
+          rm -rf "$ZIPS"
