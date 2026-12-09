@@ -42,13 +42,15 @@ jobs:
 
       - name: Build & sign OTA package in y2build
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          NOTES="${{ steps.meta.outputs.notes }}"
-          docker exec -u builder y2build bash -lc '
+          docker exec -u builder \
+            -e TAG="${{ steps.meta.outputs.tag }}" \
+            -e NOTES="${{ steps.meta.outputs.notes }}" \
+            -e SHA="${{ github.sha }}" \
+            y2build bash -lc '
             set -euo pipefail
             git -C /work/Y2Reborn pull --ff-only origin main
             git -C /work/Y2Linux fetch origin
-            git -C /work/Y2Linux checkout -f "${{ github.sha }}"
+            git -C /work/Y2Linux checkout -f "$SHA"
             cd /work/Y2Linux
             python3 tools/production/build.py --resume buildroot
             rm -rf out/y2-reborn-release out/y2linux-platform-v1-build/data-seed-y2-reborn-release out/ota-release
@@ -62,18 +64,8 @@ jobs:
               --private ~/.local/share/y2linux/signing/jasii-release-20261208.key \
               --key-id jasii-release-20261208 \
               --rollback-allowed \
-              --notes "'"$NOTES"'"
-            python3 - <<PY
-import json, time
-from pathlib import Path
-import sys
-sys.path.insert(0, "/work/Y2Linux/tools/update")
-import package
-ota = Path("/work/Y2Linux/out/ota-release")
-manifest = json.loads((ota / "manifest.json").read_text())
-latest = package.index_entry(manifest, "'"$TAG"'")
-package.release_index(ota, latest, Path.home() / ".local/share/y2linux/signing/jasii-release-20261208.key", "jasii-release-20261208", int(time.time()))
-PY
+              --notes "$NOTES"
+            python3 -c "import json, os, sys, time; from pathlib import Path; sys.path.insert(0, '\''/work/Y2Linux/tools/update'\''); import package; ota = Path('\''/work/Y2Linux/out/ota-release'\''); manifest = json.loads((ota / '\''manifest.json'\'').read_text()); latest = package.index_entry(manifest, os.environ['\''TAG'\'']); package.release_index(ota, latest, Path.home() / '\''.local/share/y2linux/signing/jasii-release-20261208.key'\'', '\''jasii-release-20261208'\'', int(time.time()))"
           '
 
       - name: Publish GitHub Release
