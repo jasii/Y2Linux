@@ -7,7 +7,7 @@ mod profile;
 mod soc;
 mod status;
 
-pub use profile::{interpolate_int, load_profile};
+pub use profile::{interpolate, interpolate_int, load_profile, Table};
 pub use soc::Soc;
 pub use status::{BatterySource, BatteryStatus, Confidence, DisplayRecord, UI_STATE};
 

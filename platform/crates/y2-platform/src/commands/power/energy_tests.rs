@@ -200,34 +200,123 @@ fn dark_time_goes_to_reborns_reason_output_and_cores() {
     assert!((r.awake_gauge_mah["headset_pause"] - 0.05).abs() < 1e-9);
 }
 
+/// A battery curve 1 % per 8 mV over 1000 mAh: 8 mV is 10 mAh.
+fn curve(f: &Fixture) {
+    f.put_json(
+        "/etc/y2linux/battery-profile.json",
+        &serde_json::json!({"schema": 1, "voltage_soc": [[3400000, 0], [4200000, 100]],
+        "design_capacity_uah": 1000000, "filter_seconds": 30, "rest_seconds": 120,
+        "rest_band_uv": 10000, "charging_offset_uv": 0, "seconds_per_percent": 60,
+        "provisional": false, "source": "test"}),
+    );
+}
+
+fn at(remaining_uah: i64, voltage_uv: i64) -> BatteryStatus {
+    BatteryStatus {
+        voltage_uv: Some(voltage_uv),
+        ..battery(remaining_uah, false)
+    }
+}
+
+/// A night: the last sample before the first sleep, then `hours` one-hour sleeps, each followed
+/// by a 20-s maintenance wake whose sample reads `(estimate, voltage)` for that hour.
+fn night(f: &Fixture, clock: &Manual, hours: impl Fn(usize) -> (i64, i64), n: usize) -> Energy {
+    let mut energy = Energy::new(&f.root, None);
+    energy.observe(&f.root, &at(850_000, 3_880_000), &dark());
+    for hour in 0..n {
+        let (remaining, uv) = hours(hour);
+        clock.suspend(3_600_000_000_000);
+        clock.advance(20_000_000_000);
+        energy.observe(&f.root, &at(remaining, uv), &dark());
+    }
+    energy
+}
+
 #[test]
 fn sleeps_with_maintenance_wakes_between_them_are_one_run() {
     let (f, clock) = fixture();
-    let mut energy = Energy::new(&f.root, None);
-    energy.observe(&f.root, &battery(1_000_000, false), &dark());
-    // Two hours asleep with a 20-s maintenance wake between them: 60 mAh fell, so 30 mA.
-    for remaining in [970_000, 940_000] {
-        clock.suspend(3_580_000_000_000);
-        clock.advance(20_000_000_000);
-        energy.observe(&f.root, &battery(remaining, false), &dark());
-    }
+    curve(&f);
+    // The panel lit all night (ledger F86): 21.6 mV an hour is 27 mAh an hour.
+    let mut energy = night(
+        &f,
+        &clock,
+        |h| {
+            (
+                850_000 - 27_000 * (h as i64 + 1),
+                3_880_000 - 21_600 * (h as i64 + 1),
+            )
+        },
+        6,
+    );
     let runs = &energy.record.sleep_runs;
     assert_eq!(runs.len(), 1);
     assert!(runs[0].open);
-    assert!((runs[0].hours() - 2.0).abs() < 1e-9);
-    assert!((runs[0].ma - 30.0).abs() < 1e-9);
+    // Measured from the moment the second sleep began to the moment the sixth did.
+    assert!((runs[0].measured_seconds - 4.0 * 3620.0).abs() < 1e-6);
+    assert!(
+        (runs[0].ma - 27.0 * 3600.0 / 3620.0).abs() < 1e-6,
+        "{}",
+        runs[0].ma
+    );
     // Four awake minutes end it; the next sleep starts another.
     for _ in 0..12 {
         clock.advance(20_000_000_000);
-        energy.observe(&f.root, &battery(940_000, false), &dark());
+        energy.observe(&f.root, &at(688_000, 3_750_000), &dark());
     }
     assert!(!energy.record.sleep_runs[0].open);
     clock.suspend(3_600_000_000_000);
     clock.advance(1_000_000_000);
-    energy.observe(&f.root, &battery(937_000, false), &dark());
+    energy.observe(&f.root, &at(685_000, 3_750_000), &dark());
     let runs = &energy.record.sleep_runs;
     assert_eq!(runs.len(), 2);
-    assert!(runs[1].open && runs[1].ma < 3.1);
+    assert!(runs[1].open && runs[1].ma == 0.0 && runs[1].measured_seconds == 0.0);
+}
+
+#[test]
+fn an_estimate_that_starts_high_is_not_sleep_drain() {
+    // Ledger F85, report 28bfe3f8: after the boot the estimate said 85 %, the first long sleep
+    // moved it to the curve's 43 % at the same voltage. Booked as the run's fall that was 84 mA
+    // over 5 h; the voltage fell 1.6 mV an hour, 2 mA.
+    let (f, clock) = fixture();
+    curve(&f);
+    let energy = night(
+        &f,
+        &clock,
+        |h| {
+            (
+                430_000 - 2_000 * h as i64,
+                3_880_000 - 1_600 * (h as i64 + 1),
+            )
+        },
+        6,
+    );
+    let run = &energy.record.sleep_runs[0];
+    assert!(run.gauge_mah > 400.0);
+    assert!((run.ma - 2.0 * 3600.0 / 3620.0).abs() < 1e-6, "{}", run.ma);
+}
+
+#[test]
+fn clock_skew_is_no_sleep_and_ends_no_run_late() {
+    // Ledger F85: the clocks read one after the other gave awake samples microseconds of
+    // "suspend"; each restarted the run's awake limit, and an evening of playback went into it.
+    let (f, clock) = fixture();
+    curve(&f);
+    let mut energy = night(&f, &clock, |h| (840_000 - 1_000 * h as i64, 3_870_000), 1);
+    let mut playing = dark();
+    playing.lease = Some("PlaybackNormal".into());
+    for _ in 0..600 {
+        clock.suspend(3_000);
+        clock.advance(1_000_000_000);
+        energy.observe(&f.root, &at(830_000, 3_860_000), &playing);
+    }
+    let runs = &energy.record.sleep_runs;
+    assert_eq!(runs.len(), 1);
+    assert!(!runs[0].open);
+    assert!(
+        runs[0].awake_seconds <= RUN_AWAKE_LIMIT_S + 20.0,
+        "{}",
+        runs[0].awake_seconds
+    );
 }
 
 #[test]

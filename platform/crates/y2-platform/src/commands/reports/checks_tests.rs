@@ -396,12 +396,13 @@ fn a_sleep_run_at_a_bad_drain_reports_once_per_boot() {
     let record = |boot: &str, ma: f64, hours: f64| {
         json!({"schema": 1, "boot_id": boot, "sleep_runs": [
             {"since": 0.0, "asleep_seconds": hours * 3600.0 - 40.0, "awake_seconds": 40.0,
-             "gauge_mah": ma * hours, "ma": ma, "open": true}]})
+             "gauge_mah": ma * hours, "ma": ma, "measured_seconds": hours * 3600.0 - 1800.0,
+             "open": true}]})
     };
     // A good night, a short bad one and another boot's bad night stay quiet.
     for (boot, ma, hours) in [
         ("boot-1", 3.0, 8.0),
-        ("boot-1", 30.0, 2.0),
+        ("boot-1", 30.0, 3.4),
         ("boot-0", 30.0, 8.0),
     ] {
         fixture.put_json(
@@ -418,7 +419,7 @@ fn a_sleep_run_at_a_bad_drain_reports_once_per_boot() {
         fired(root),
         pairs(&[(
             "sleep_failure",
-            "sleep drain 27.5 mA over 6.0 h (40 s awake)"
+            "sleep drain 27.5 mA over 5.5 h (40 s awake)"
         )])
     );
     assert!(fired(root).is_empty());
