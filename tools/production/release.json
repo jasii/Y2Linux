@@ -1,10 +1,10 @@
 {
-  "release_version": "1.0.0-jasii.13",
-  "rootfs_version": "2026.08-platform-v1.342",
-  "build_id": "Y2LINUX-1.0.0-JASII-13",
+  "release_version": "1.0.0-jasii.14",
+  "rootfs_version": "2026.08-platform-v1.343",
+  "build_id": "Y2LINUX-1.0.0-JASII-14",
   "platform_api_version": 1,
   "feature_contract_version": 2,
   "battery_profile_schema": 1,
   "low_battery_policy_schema": 2,
-  "update_sequence": 21870
+  "update_sequence": 21880
 }
