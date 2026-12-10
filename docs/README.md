@@ -129,3 +129,7 @@ Earlier removed rolling handoffs remain available in
 [Git history](https://github.com/SchulzCode/Y2Linux/tree/89230dd3add8f1fbbe7511d392f768a5db3305c0/docs/planning).
 This cleanup changes navigation and summaries, not candidate bytes, acceptance
 flags, reserved memory, firmware, keys or owner data.
+
+## Branching workflow (fork)
+
+Both `jasii/Y2Linux` and `jasii/Y2Reborn` use a single-branch workflow on `main`: all changes, upstream merges, and OTA releases are committed directly to `main` rather than kept on separate feature branches.

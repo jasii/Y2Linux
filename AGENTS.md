@@ -17,3 +17,6 @@ GitHub account. Do not modify identity settings or add model attribution.
 Write code to [the coding standard](docs/CODING-STANDARD.md) (platform and Y2Reborn alike): the platform gate
 (`tools/development/platform-gate.sh`) must print `GATE OK` before every commit, including its code-quality
 ratchet (`tools/development/code-quality.py`), which lets nothing get worse (function and file lengths only warn).
+
+Use a single-branch workflow on `main` in both `Y2Linux` and `Y2Reborn`: all work, upstream merges, and releases
+land directly on `main`. Do not leave unmerged feature branches or extra worktrees.
