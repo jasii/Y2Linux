@@ -60,19 +60,27 @@ class StockPanelSuspend(unittest.TestCase):
         prepare = self.source[self.source.index('static int gc9503v_prepare('):]
         self.assertLess(prepare.index('ctx->inherited = false;'), prepare.index('reset_control_assert(ctx->reset);'))
 
-    def test_the_lk_panel_is_adopted_only_with_power_down_on(self):
+    def test_the_lk_panel_is_powered_down_only_with_power_down_on(self):
         # Y2Linux #45: mtk-mmsys had no reset .status, prepare() failed and DRM
-        # skipped every unprepare. Now the line is reported; adoption (and with it
-        # the power-down at screen-off) is behind power_down, default off.
+        # skipped every unprepare. Now the line is reported; the power-down at
+        # screen-off is behind power_down, default off, read at each screen-off
+        # (F86: prepare() keeps LK's lit panel and always reports it prepared;
+        # the behaviour is FirstSleepAfterBoot).
         self.assertIn('static bool power_down;\nmodule_param(power_down, bool, 0644);', self.source)
         prepare = self.source[self.source.index('static int gc9503v_prepare('):]
         prepare = prepare[:prepare.index('\n}\n')]
         inherited = prepare[prepare.index('if (ctx->inherited) {'):prepare.index('ctx->inherited = false;')]
-        self.assertIn('if (ret == -ENOTSUPP)\n            ret = 0;', inherited)
-        self.assertIn('if (!ret && !READ_ONCE(power_down))\n            return -EOPNOTSUPP;', inherited)
+        self.assertIn('if (ret == -ENOTSUPP)\n\t\t\tret = 0;', inherited)
+        self.assertNotIn('READ_ONCE(power_down)', prepare)   # never decided at screen-on
+        lit = inherited[inherited.index('if (!ret) {'):]
+        lit = lit[:lit.index('\t\t}\n')]
+        self.assertTrue(lit.rstrip().endswith('return 0;'))
+        for command in ('gc9503v_write', 'reset_control_', 'st7701s_', 'mipi_dsi_dcs_'):
+            self.assertNotIn(command, lit)       # the lit panel gets no command at screen-on
         # Never one panel's commands to the other: identified first (LK's lcm=, then
-        # the GC9503V's own ID read), before adoption and before any full init.
-        self.assertLess(inherited.index('!READ_ONCE(power_down)'), inherited.index('if (gc9503v_identify(ctx))\n            return -EOPNOTSUPP;'))
+        # the GC9503V's own ID read), before any full init or power-down.
+        self.assertLess(inherited.index('if (gc9503v_identify(ctx))\n\t\t\treturn -EOPNOTSUPP;'),
+                        len(inherited))
         self.assertLess(prepare.index('if (gc9503v_identify(ctx))'), prepare.index('return st7701s_init(ctx);'))
         identify = self.source[self.source.index('static int gc9503v_identify('):]
         identify = identify[:identify.index('\n}\n')]
@@ -82,9 +90,12 @@ class StockPanelSuspend(unittest.TestCase):
         self.assertIn('(id[1] << 8 | id[2]) == 0x9503 || (id[1] << 8 | id[2]) == 0x9504', identify)
         unprepare = self.source[self.source.index('static int gc9503v_unprepare('):]
         unprepare = unprepare[:unprepare.index('\n}\n')]
-        # Switched off again: the next screen-off leaves the panel lit and re-inherits it.
-        self.assertLess(unprepare.index('if (!READ_ONCE(power_down)) {\n\t\tctx->inherited = true;\n\t\treturn 0;'),
-                        unprepare.index('gc9503v_stock_unprepare'))
+        # Off (or an LK panel nothing identifies): the screen-off leaves it lit and re-inherits it.
+        keep = 'if (!READ_ONCE(power_down) || (ctx->inherited && gc9503v_identify(ctx))) {\n\t\tctx->inherited = true;\n\t\treturn 0;'
+        self.assertLess(unprepare.index(keep), unprepare.index('gc9503v_stock_unprepare'))
+        # A powered-down panel is never kept as LK's at the next screen-on: full init.
+        self.assertLess(unprepare.index(keep), unprepare.index('\tctx->inherited = false;'))
+        self.assertLess(unprepare.index('\tctx->inherited = false;'), unprepare.index('st7701s_unprepare(ctx)'))
         mmsys = (ROOT / 'kernel/patches/0010-mt6582-mmsys.patch').read_text()
         self.assertIn('+	.status = mtk_mmsys_reset_status,', mmsys)
         # Asserted = bit cleared (mtk_mmsys_reset_update writes 0 on assert).
@@ -254,6 +265,222 @@ int main(void)
         # The bridge disable cancels the sampler before it touches the DSI.
         disable = dsi[dsi.index('+	if (dsi->driver_data->mt6582) {\n+        cancel_delayed_work_sync(&dsi->y2_sample);'):]
         self.assertLess(disable.index('cancel_delayed_work_sync'), disable.index('mtk_output_dsi_disable(dsi);'))
+
+
+# Ledger F86: the real panel.c, compiled on the host against these stand-ins and
+# driven through DRM's own prepared bookkeeping (drm_panel.c: prepare() < 0
+# leaves the panel unprepared, unprepare of an unprepared panel is skipped).
+# The model panel is lit until sleep-in (0x10) or reset, lit again after 0x29.
+PANEL_STUBS = {
+    'stub.h': r"""
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+typedef unsigned char u8; typedef unsigned int u32;
+#define IS_ENABLED(x) 1
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define sizeof_field(t, f) sizeof(((t *)0)->f)
+#define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+struct device_node { int unused; };
+struct device { struct device_node *of_node; };
+#define dev_info(d, ...) ((void)(d))
+#define dev_err(d, ...) ((void)(d))
+#define dev_warn_once(d, ...) ((void)(d))
+#define dev_err_probe(d, e, ...) (e)
+#define IS_ERR(p) 0
+#define PTR_ERR(p) 0
+""",
+    'linux/types.h': '#include "../stub.h"\n',
+    'linux/notifier.h': '#pragma once\nstruct notifier_block { int unused; };\n',
+    'linux/delay.h': '#pragma once\n#include "../stub.h"\nstatic inline void msleep(unsigned ms) { (void)ms; }\n',
+    'linux/errno.h': '#pragma once\n#define EINVAL 22\n#define EIO 5\n#define ENODEV 19\n'
+                     '#define EOPNOTSUPP 95\n#define ENOTSUPP 524\n#define ENOMEM 12\n',
+    'linux/module.h': r"""
+#pragma once
+#define module_param(n, t, p)
+#define module_param_cb(n, o, a, p)
+#define MODULE_PARM_DESC(n, d)
+#define MODULE_DEVICE_TABLE(t, n)
+#define MODULE_DESCRIPTION(d)
+#define MODULE_LICENSE(l)
+#define module_mipi_dsi_driver(d) void *panel_driver = &d;
+""",
+    'linux/of.h': '#pragma once\n#include "../stub.h"\nstruct of_device_id { const char *compatible; };\n'
+                  'static inline bool of_property_read_bool(const struct device_node *n, const char *p)'
+                  ' { (void)n; (void)p; return true; }\n',
+    'linux/regulator/consumer.h': '#pragma once\n',
+    'linux/string.h': '#include <string.h>\n',
+    'linux/reset.h': r"""
+#pragma once
+#include "../stub.h"
+struct reset_control { int unused; };
+extern int panel_reset_asserted, panel_lit;
+static inline int reset_control_status(struct reset_control *r) { (void)r; return panel_reset_asserted; }
+static inline int reset_control_assert(struct reset_control *r) { (void)r; panel_reset_asserted = 1; panel_lit = 0; return 0; }
+static inline int reset_control_deassert(struct reset_control *r) { (void)r; panel_reset_asserted = 0; return 0; }
+static inline struct reset_control *devm_reset_control_get_exclusive(struct device *d, const char *n)
+{ (void)d; (void)n; static struct reset_control r; return &r; }
+""",
+    'video/mipi_display.h': '#pragma once\n#define MIPI_DCS_GET_DISPLAY_ID 0x04\n#define MIPI_DCS_ENTER_SLEEP_MODE 0x10\n'
+                            '#define MIPI_DCS_EXIT_SLEEP_MODE 0x11\n#define MIPI_DCS_SET_DISPLAY_OFF 0x28\n'
+                            '#define MIPI_DCS_SET_DISPLAY_ON 0x29\n',
+    'drm/drm_modes.h': r"""
+#pragma once
+#include "../stub.h"
+struct drm_display_mode { int clock, hdisplay, hsync_start, hsync_end, htotal, vdisplay, vsync_start,
+	vsync_end, vtotal, width_mm, height_mm, type; };
+#define DRM_MODE_TYPE_DRIVER 1
+#define DRM_MODE_TYPE_PREFERRED 2
+""",
+    'drm/drm_panel.h': r"""
+#pragma once
+#include "drm_modes.h"
+struct drm_connector { struct device *dev; struct { int width_mm, height_mm; } display_info; };
+struct drm_panel;
+struct drm_panel_funcs { int (*prepare)(struct drm_panel *); int (*unprepare)(struct drm_panel *);
+	int (*get_modes)(struct drm_panel *, struct drm_connector *); };
+struct drm_panel { const struct drm_panel_funcs *funcs; bool prepare_prev_first, prepared; };
+#define DRM_MODE_CONNECTOR_DSI 16
+static inline void drm_panel_init(struct drm_panel *p, struct device *d, const struct drm_panel_funcs *f, int t)
+{ (void)d; (void)t; p->funcs = f; }
+static inline void drm_panel_add(struct drm_panel *p) { (void)p; }
+static inline void drm_panel_remove(struct drm_panel *p) { (void)p; }
+static inline struct drm_display_mode *drm_mode_duplicate(struct device *d, const struct drm_display_mode *m)
+{ (void)d; (void)m; return NULL; }
+static inline void drm_mode_set_name(struct drm_display_mode *m) { (void)m; }
+static inline void drm_mode_probed_add(struct drm_connector *c, struct drm_display_mode *m) { (void)c; (void)m; }
+""",
+    'drm/drm_mipi_dsi.h': r"""
+#pragma once
+#include "../stub.h"
+struct mipi_dsi_device { struct device dev; int lanes, format; unsigned long mode_flags; void *data; };
+struct mipi_dsi_driver { int (*probe)(struct mipi_dsi_device *); void (*remove)(struct mipi_dsi_device *);
+	struct { const char *name; const void *of_match_table; } driver; };
+#define MIPI_DSI_FMT_RGB888 0
+#define MIPI_DSI_MODE_VIDEO 1
+#define MIPI_DSI_MODE_VIDEO_SYNC_PULSE 2
+#define MIPI_DSI_MODE_LPM 4
+extern int panel_reset_asserted, panel_lit, panel_writes, dcs_read_ok;
+static inline void panel_saw(u8 cmd)
+{ panel_writes++; if (cmd == 0x10) panel_lit = 0; if (cmd == 0x29 && !panel_reset_asserted) panel_lit = 1; }
+static inline ssize_t mipi_dsi_dcs_write(struct mipi_dsi_device *d, u8 c, const void *p, size_t n)
+{ (void)d; (void)p; (void)n; panel_saw(c); return 0; }
+static inline ssize_t mipi_dsi_generic_write(struct mipi_dsi_device *d, const void *p, size_t n)
+{ (void)d; (void)n; panel_saw(((const u8 *)p)[0]); return 0; }
+static inline int mipi_dsi_dcs_exit_sleep_mode(struct mipi_dsi_device *d) { (void)d; panel_saw(0x11); return 0; }
+static inline int mipi_dsi_dcs_set_display_on(struct mipi_dsi_device *d) { (void)d; panel_saw(0x29); return 0; }
+static inline int mipi_dsi_dcs_set_display_off(struct mipi_dsi_device *d) { (void)d; panel_saw(0x28); return 0; }
+static inline int mipi_dsi_dcs_enter_sleep_mode(struct mipi_dsi_device *d) { (void)d; panel_saw(0x10); return 0; }
+static inline int mipi_dsi_set_maximum_return_packet_size(struct mipi_dsi_device *d, u32 n) { (void)d; (void)n; return 0; }
+static inline ssize_t mipi_dsi_dcs_read(struct mipi_dsi_device *d, u8 c, void *b, size_t n)
+{ (void)d; (void)c; (void)b; return dcs_read_ok ? (ssize_t)n : -EIO; }
+static inline int mipi_dsi_attach(struct mipi_dsi_device *d) { (void)d; return 0; }
+static inline void mipi_dsi_detach(struct mipi_dsi_device *d) { (void)d; }
+static inline void mipi_dsi_set_drvdata(struct mipi_dsi_device *d, void *p) { d->data = p; }
+static inline void *mipi_dsi_get_drvdata(struct mipi_dsi_device *d) { return d->data; }
+static inline void *devm_kzalloc(struct device *d, size_t n, int f)
+{ (void)d; (void)f; static char buf[4096]; memset(buf, 0, n); return buf; }
+#define GFP_KERNEL 0
+""",
+}
+
+PANEL_HARNESS = r"""
+#include "PANEL_C"
+int panel_reset_asserted, panel_lit = 1, panel_writes, dcs_read_ok;
+static int lk_panel;
+int y2_boot_panel(void) { return lk_panel; }
+static struct mipi_dsi_device dsi;
+static struct gc9503v *ctx;
+/* drm_panel.c's bookkeeping, as in Linux 6.18. */
+static void drm_on(void)
+{ if (!ctx->panel.prepared && ctx->panel.funcs->prepare(&ctx->panel) >= 0) ctx->panel.prepared = true; }
+static void drm_off(void)
+{ if (ctx->panel.prepared && ctx->panel.funcs->unprepare(&ctx->panel) >= 0) ctx->panel.prepared = false; }
+static void boot(int lk, int hint, bool stock)
+{
+	lk_panel = lk; panel_hint = 0; power_down = false; stock_suspend = stock; panel_kind = 0;
+	panel_reset_asserted = 0; panel_lit = 1; panel_writes = 0; dcs_read_ok = 0;
+	gc9503v_probe(&dsi);
+	ctx = mipi_dsi_get_drvdata(&dsi);
+	drm_on();                     /* the kernel's first modeset, 0.7 s */
+	panel_hint = hint;            /* the platform at the UI's first frame (~20 s) */
+}
+int main(int argc, char **argv)
+{
+	int lk = atoi(argv[1]), hint = atoi(argv[2]), arm = atoi(argv[3]), stock = atoi(argv[4]);
+	boot(lk, hint, stock);
+	int writes_at_boot = panel_writes;
+	power_down = arm;
+	drm_off();                    /* first screen-off, then the night */
+	int lit_first_sleep = panel_lit, writes_first_off = panel_writes - writes_at_boot;
+	drm_on();                     /* wake */
+	int lit_after_wake = panel_lit;
+	drm_off();
+	int lit_second_sleep = panel_lit;
+	drm_on();
+	printf("%d %d %d %d %d %d %d\n", writes_at_boot, lit_first_sleep, writes_first_off > 0,
+	       lit_after_wake, lit_second_sleep, panel_lit, panel_kind);
+	return 0;
+}
+"""
+
+
+class FirstSleepAfterBoot(unittest.TestCase):
+    """F86: the LK-lit panel is powered down at the first screen-off after a boot too."""
+
+    def run_boot(self, lk, hint, arm, stock):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            for name, text in PANEL_STUBS.items():
+                (base / 'include' / name).parent.mkdir(parents=True, exist_ok=True)
+                (base / 'include' / name).write_text(text)
+            harness = '#include <stdlib.h>\n' + PANEL_HARNESS.replace(
+                'PANEL_C', str(ROOT / 'kernel/platform/panel.c'))
+            (base / 't.c').write_text(harness)
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-function',
+                            '-I', str(base / 'include'), '-o', str(base / 't'), str(base / 't.c')], check=True)
+            result = subprocess.run([str(base / 't'), str(lk), str(hint), str(arm), str(stock)],
+                                    capture_output=True, text=True, check=True)
+        names = ('writes_at_boot', 'lit_first_sleep', 'first_off_sent', 'lit_after_wake',
+                 'lit_second_sleep', 'lit_at_end', 'kind')
+        return dict(zip(names, map(int, result.stdout.split())))
+
+    def test_gc9503v_first_sleep_is_dark(self):
+        for stock in (0, 1):      # stock lcm_suspend (reset high) and 26's (reset low)
+            with self.subTest(stock=stock):
+                r = self.run_boot(lk=1, hint=0, arm=1, stock=stock)
+                self.assertEqual(r['writes_at_boot'], 0)      # the lit panel is kept, no DCS replay
+                self.assertEqual(r['lit_first_sleep'], 0)     # failed before F86: slept lit (~28 mA)
+                self.assertEqual(r['lit_after_wake'], 1)      # full init after the power-down, never a dark wake
+                self.assertEqual((r['lit_second_sleep'], r['lit_at_end']), (0, 1))
+
+    def test_st7701s_first_sleep_is_dark(self):
+        r = self.run_boot(lk=2, hint=0, arm=1, stock=1)
+        self.assertEqual((r['writes_at_boot'], r['lit_first_sleep'], r['lit_after_wake']), (0, 0, 1))
+        self.assertEqual(r['kind'], 2)
+
+    def test_the_platform_record_identifies_a_panel_lk_could_not(self):
+        # lcm=0-st7701, ID reads failed at the first modeset: the record armed later decides.
+        r = self.run_boot(lk=0, hint=1, arm=1, stock=1)
+        self.assertEqual((r['lit_first_sleep'], r['lit_after_wake'], r['kind']), (0, 1, 1))
+
+    def test_power_down_off_never_touches_the_panel(self):
+        r = self.run_boot(lk=1, hint=0, arm=0, stock=1)
+        self.assertEqual(r['first_off_sent'], 0)
+        self.assertEqual((r['lit_first_sleep'], r['lit_after_wake'], r['lit_second_sleep']), (1, 1, 1))
+
+    def test_an_unknown_panel_is_never_sent_commands(self):
+        for lk in (0, 3):         # unidentified, or a name LK does not know
+            with self.subTest(lk=lk):
+                r = self.run_boot(lk=lk, hint=0, arm=1, stock=1)
+                self.assertEqual((r['first_off_sent'], r['lit_first_sleep'], r['kind']), (0, 1, 0))
+                self.assertEqual((r['lit_after_wake'], r['lit_second_sleep']), (1, 1))
 
 
 class IdleVgp2(unittest.TestCase):

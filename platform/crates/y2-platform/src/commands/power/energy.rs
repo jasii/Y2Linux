@@ -12,8 +12,14 @@
 //! Reborn gives for not sleeping (`/run/y2/awake.json`), dark playback by output, dark time by the
 //! cores online, and each run of sleeps (sleeps with only maintenance wakes between them) gets its
 //! own drain, so a boot that sleeps at 30 mA instead of 3 shows itself (`sleep_runs`).
+//!
+//! Ledger F85: a run's drain is the voltage's, through the battery curve, not the estimate's
+//! fall. The estimate started a run inflated after a boot (warm/saved start, oam_run) and dropped
+//! to the curve at the first long sleep (28bfe3f8: 85 -> 43 % at 3.712 -> 3.717 V, booked as
+//! 30 mA), and its per-wake minimum ratchets loaded-voltage dips down (fleet runs: ~4 mA by the
+//! estimate where the voltage says ~1.4).
 // SPDX-License-Identifier: GPL-2.0-only
-use super::battery::BatteryStatus;
+use super::battery::{interpolate, load_profile, BatteryStatus, Table};
 use crate::reply::{atomic_json, Failure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,6 +37,11 @@ const WRITE_EVERY_NS: u64 = 600_000_000_000;
 const LONGEST_SAMPLE_NS: u64 = 30_000_000_000;
 /// Awake longer than this after a sleep ends its run (a maintenance wake takes seconds).
 const RUN_AWAKE_LIMIT_S: f64 = 180.0;
+/// Less suspended time than this between two samples is no sleep. Ledger F85: the two clocks are
+/// read one after the other, so an awake sample shows microseconds of "suspend" now and then;
+/// each one kept a run open and restarted its awake limit, and hours of screen-on playback went
+/// into "sleep drain" reports (46 of 139 in 9.3.55-9.3.62). A real suspend lasts seconds.
+const MIN_SLEEP_S: f64 = 1.0;
 /// The runs kept in the record, newest last.
 const RUNS_KEPT: usize = 8;
 
@@ -190,20 +201,54 @@ pub struct SleepRun {
     pub since: f64,
     pub asleep_seconds: f64,
     pub awake_seconds: f64,
+    /// The voltage estimate's fall over the whole run (kept to compare; see `ma`).
     pub gauge_mah: f64,
-    /// The run's average drain, mA.
+    /// The run's average drain, mA: the charge between the voltages just before its second and
+    /// its latest sleep, through the battery curve, over the time between them. Both are dark,
+    /// quiet moments as a maintenance wake goes back to sleep; the first sleep's is not, it follows
+    /// the user's last use (load sag) and is left out. 0 until a third sleep began.
     pub ma: f64,
+    /// Seconds between those two moments (what `ma` is measured over).
+    pub measured_seconds: f64,
     /// The run still goes on.
     pub open: bool,
     /// Awake seconds since its latest sleep (ends the run past `RUN_AWAKE_LIMIT_S`).
     #[serde(skip)]
     tail: f64,
+    /// Sleeps so far in the run.
+    #[serde(skip)]
+    sleeps: u32,
+    /// The voltage (µV) and boottime (s) just before its second sleep.
+    #[serde(skip)]
+    anchor: Option<(i64, f64)>,
 }
 
 impl SleepRun {
-    /// Hours of the run, asleep and awake.
-    pub fn hours(&self) -> f64 {
-        (self.asleep_seconds + self.awake_seconds) / 3600.0
+    /// Hours `ma` is measured over.
+    pub fn measured_hours(&self) -> f64 {
+        self.measured_seconds / 3600.0
+    }
+}
+
+/// The battery curve and capacity that turn two rested voltages into charge.
+struct Curve {
+    voltage_soc: Table,
+    capacity_mah: f64,
+}
+
+impl Curve {
+    fn load(root: &Root) -> Option<Self> {
+        let profile = load_profile(root)?;
+        Some(Curve {
+            capacity_mah: profile.design_capacity_uah? as f64 / 1000.0,
+            voltage_soc: profile.voltage_soc,
+        })
+    }
+
+    /// mAh between two voltages (positive when `after` is lower).
+    fn mah(&self, before: i64, after: i64) -> f64 {
+        let percent = |uv: i64| interpolate(&self.voltage_soc, uv as f64);
+        (percent(before) - percent(after)) * self.capacity_mah / 100.0
     }
 }
 
@@ -215,6 +260,7 @@ struct Mark {
     /// Wall time (s since the epoch).
     wall: f64,
     remaining_uah: Option<i64>,
+    voltage_uv: Option<i64>,
 }
 
 /// The daemon's accounting between samples.
@@ -224,6 +270,7 @@ pub struct Energy {
     written_ns: Option<u64>,
     saved: bool,
     profile: Option<Profile>,
+    curve: Option<Curve>,
 }
 
 impl Energy {
@@ -243,6 +290,7 @@ impl Energy {
             written_ns: None,
             saved: false,
             profile,
+            curve: Curve::load(root),
         }
     }
 
@@ -258,6 +306,7 @@ impl Energy {
                 .estimate
                 .as_ref()
                 .and_then(|e| e.remaining_uah_estimate),
+            voltage_uv: battery.voltage_uv,
         };
         if let Some(last) = self.last {
             self.count(&last, &mark, seen, battery.charging);
@@ -320,7 +369,7 @@ impl Energy {
             }
             _ => None,
         };
-        self.run(last.wall, state, awake, asleep, fall);
+        self.run(last, state, awake, asleep, fall);
         if let (Some(fall), true) = (fall, dark) {
             let total = awake + asleep;
             if total > 0.0 {
@@ -359,8 +408,11 @@ impl Energy {
 
     /// The run of sleeps this sample belongs to: a sleep opens one (or continues the open one), a
     /// charger or a long wake closes it. The whole gauge fall of its samples counts, the
-    /// maintenance wakes' seconds included: the estimate after a wake is the fresh one.
-    fn run(&mut self, since: f64, state: State, awake: f64, asleep: f64, fall: Option<f64>) {
+    /// maintenance wakes' seconds included. `last` is the sample before this one: before a sleep,
+    /// the moment the player went to sleep.
+    fn run(&mut self, last: &Mark, state: State, awake: f64, asleep: f64, fall: Option<f64>) {
+        let slept = asleep >= MIN_SLEEP_S;
+        let curve = self.curve.as_ref();
         let runs = &mut self.record.sleep_runs;
         let open = runs.last().is_some_and(|r| r.open);
         let Some(fall) = fall.filter(|_| state != State::Charger) else {
@@ -370,14 +422,14 @@ impl Energy {
             return;
         };
         if !open {
-            if asleep <= 0.0 {
+            if !slept {
                 return;
             }
             if runs.len() >= RUNS_KEPT {
                 runs.remove(0);
             }
             runs.push(SleepRun {
-                since,
+                since: last.wall,
                 open: true,
                 ..SleepRun::default()
             });
@@ -385,8 +437,22 @@ impl Energy {
         let Some(run) = runs.last_mut() else {
             return;
         };
-        if asleep > 0.0 {
+        if slept {
             run.tail = awake;
+            run.sleeps += 1;
+            let before = last
+                .voltage_uv
+                .map(|uv| (uv, last.boottime_ns as f64 / 1e9));
+            if run.sleeps == 2 {
+                run.anchor = before;
+            } else if let (Some((uv0, t0)), Some((uv, t)), Some(curve)) =
+                (run.anchor, before, curve)
+            {
+                run.measured_seconds = t - t0;
+                if run.measured_seconds > 0.0 {
+                    run.ma = curve.mah(uv0, uv) / run.measured_hours();
+                }
+            }
         } else {
             run.tail += awake;
             if run.tail > RUN_AWAKE_LIMIT_S {
@@ -397,10 +463,6 @@ impl Energy {
         run.asleep_seconds += asleep;
         run.awake_seconds += awake;
         run.gauge_mah += fall;
-        let hours = run.hours();
-        if hours > 0.0 {
-            run.ma = run.gauge_mah / hours;
-        }
     }
 
     /// Write the record every 10 minutes, the first time 10 minutes after the daemon started (a

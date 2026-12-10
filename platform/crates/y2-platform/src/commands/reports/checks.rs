@@ -116,8 +116,9 @@ fn int(root: &Root, name: &str) -> Option<i64> {
 /// A trigger that fired, as (trigger, detail).
 type Fired = Option<(String, String)>;
 
-/// A run of sleeps this long, at this average drain or more, reports itself (power plan 2026-12,
-/// phase 1b: one boot in five slept at 25-36 mA instead of 2-5 with every logged field the same).
+/// A run of sleeps measured this long, at this average drain or more, reports itself (power plan
+/// 2026-12, phase 1b: one boot in five slept at 25-36 mA instead of 2-5 with every logged field the
+/// same; ledger F86 was the first sleep after a boot with the panel lit, 27 mA against 1.2).
 const DRAIN_RUN_HOURS: f64 = 3.0;
 const DRAIN_RUN_MA: f64 = 10.0;
 
@@ -132,7 +133,7 @@ fn sleep_drain(root: &Root, value: &mut Reports, boot: &str) -> Result<Fired, Fa
     let Some(run) = record
         .sleep_runs
         .iter()
-        .filter(|r| r.hours() >= DRAIN_RUN_HOURS && r.ma >= DRAIN_RUN_MA)
+        .filter(|r| r.measured_hours() >= DRAIN_RUN_HOURS && r.ma >= DRAIN_RUN_MA)
         .max_by(|a, b| a.ma.total_cmp(&b.ma))
     else {
         return Ok(None);
@@ -145,7 +146,7 @@ fn sleep_drain(root: &Root, value: &mut Reports, boot: &str) -> Result<Fired, Fa
         format!(
             "sleep drain {:.1} mA over {:.1} h ({:.0} s awake)",
             run.ma,
-            run.hours(),
+            run.measured_hours(),
             run.awake_seconds
         ),
     )))

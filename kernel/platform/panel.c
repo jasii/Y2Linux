@@ -223,8 +223,9 @@ MODULE_PARM_DESC(stock_suspend, "screen-off uses the stock GC9503V power-down se
 /* Y2Linux #45: until the reset controller could report its line, prepare()
  * failed for LK's lit panel, DRM skipped every unprepare and the panel slept
  * powered and awake. Off (default) keeps that behaviour; on, screen-off powers
- * the panel down and screen-on replays the full stock init. Switching it off
- * again leaves the panel lit at the next screen-off. */
+ * the panel down and screen-on replays the full stock init. Read at each
+ * screen-off (F86: also the first one after a boot, armed after the first
+ * modeset); switching it off again leaves the panel lit at the next one. */
 static bool power_down;
 module_param(power_down, bool, 0644);
 /* The platform's record of this player's panel (1 GC9503V, 2 ST7701S), used
@@ -401,34 +402,38 @@ static int gc9503v_prepare(struct drm_panel *panel)
 	int ret;
 
 	if (ctx->inherited) {
-        ret = reset_control_status(ctx->reset);
-        /* Probe required innioasis,lk-powered: a reset controller that cannot
-         * report its line means LK's lit panel. */
-        if (ret == -ENOTSUPP)
-            ret = 0;
-        if (ret < 0) {
-            dev_err(dev, "panel reset status unreadable: %d\n", ret);
-            return ret;
-        }
-        /* Identify the LK-lit panel at the first screen-on (read-only DCS reads
-         * while the DSI is up), so the platform knows it before arming. */
-        if (!ret && !ctx->kind)
-            gc9503v_identify(ctx);
-        /* Not adopted: DRM keeps it unprepared and never powers it down. */
-        if (!ret && !READ_ONCE(power_down))
-            return -EOPNOTSUPP;
-        /* Never send one panel's commands to the other. */
-        if (gc9503v_identify(ctx))
-            return -EOPNOTSUPP;
-        ctx->inherited = false;
-        if (!ret) {
-            dev_info(dev, "retaining live LK panel, reset deasserted; no DCS replay\n");
-            return 0;
-        }
-    }
-    if (ctx->kind == Y2LCM_ST7701S)
-        return st7701s_init(ctx);
-    dev_info(dev, "panel reset asserted/previously unprepared: full DCS initialization\n");
+		ret = reset_control_status(ctx->reset);
+		/* Probe required innioasis,lk-powered: a reset controller that cannot
+		 * report its line means LK's lit panel. */
+		if (ret == -ENOTSUPP)
+			ret = 0;
+		if (ret < 0) {
+			dev_err(dev, "panel reset status unreadable: %d\n", ret);
+			return ret;
+		}
+		if (!ret) {
+			/* Identify the LK-lit panel at the first screen-on (read-only DCS
+			 * reads while the DSI is up), so the platform knows it before arming. */
+			if (!ctx->kind)
+				gc9503v_identify(ctx);
+			/* Ledger F86: kept lit as it is (no DCS replay) but reported
+			 * prepared, so DRM calls unprepare at the next screen-off and
+			 * unprepare decides with power_down as armed by then. Refused
+			 * here, the panel stayed unprepared from the kernel's first modeset
+			 * (0.7 s, before the platform arms power_down at the UI's first
+			 * frame) until the next screen-on: every first sleep after a boot
+			 * kept it powered, ~28 mA GC9503V / ~9 mA ST7701S vs ~1 mA. */
+			dev_info(dev, "retaining live LK panel, reset deasserted; no DCS replay\n");
+			return 0;
+		}
+		/* Never send one panel's commands to the other. */
+		if (gc9503v_identify(ctx))
+			return -EOPNOTSUPP;
+		ctx->inherited = false;
+	}
+	if (ctx->kind == Y2LCM_ST7701S)
+		return st7701s_init(ctx);
+	dev_info(dev, "panel reset asserted/previously unprepared: full DCS initialization\n");
 	/* Reset high 10ms, low 10ms, high 120ms: retained LK/recovery sequence. */
 	ret = reset_control_deassert(ctx->reset);
 	if (ret)
@@ -499,11 +504,15 @@ static int gc9503v_unprepare(struct drm_panel *panel)
 	struct gc9503v *ctx = to_gc9503v(panel);
 	int ret, sleep_ret, reset_ret;
 
-	/* Switched off after adoption: leave the panel lit and retain it again. */
-	if (!READ_ONCE(power_down)) {
+	/* Power-down off (an unconfirmed panel, or the owner's override): leave
+	 * the panel lit; the next prepare keeps it as LK's. A lit LK panel that
+	 * cannot be identified (the record now included) stays lit too: never
+	 * one panel's commands to the other. */
+	if (!READ_ONCE(power_down) || (ctx->inherited && gc9503v_identify(ctx))) {
 		ctx->inherited = true;
 		return 0;
 	}
+	ctx->inherited = false;
 	if (ctx->kind == Y2LCM_ST7701S)
 		return st7701s_unprepare(ctx);
 
