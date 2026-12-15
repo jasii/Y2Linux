@@ -1,0 +1,78 @@
+# Releases the next 1.0.0-jasii.N after CI passes on a push to main: bumps both repositories
+# (tools/production/release.py bump), commits, and pushes the tag that starts release.yml.
+# Y2Reborn's notify-release.yml starts this workflow for pushes there.
+#
+# Needs the secret RELEASE_TOKEN: a token with "Contents" and "Actions" write access to jasii/Y2Linux and
+# jasii/Y2Reborn. A tag pushed with the default GITHUB_TOKEN would not start release.yml.
+name: Auto release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'jasii/Y2Linux' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: Y2Linux
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - uses: actions/checkout@v4
+        with:
+          repository: jasii/Y2Reborn
+          ref: main
+          path: Y2Reborn
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      # Anything but documentation and workflows since the last release commit, in either repository.
+      - name: Unreleased changes
+        id: changes
+        run: |
+          for repo in Y2Linux Y2Reborn; do
+            last=$(git -C "$repo" log -1 -E --grep='^Release v1\.|bump.*-jasii\.' --format=%H)
+            [ -n "$last" ] || { echo "no release commit in $repo" >&2; exit 1; }
+            if git -C "$repo" diff --name-only "$last" HEAD | grep -qvE '^(docs|\.github)/|\.md$'; then
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+      - name: Rust
+        if: steps.changes.outputs.release
+        working-directory: Y2Reborn
+        run: |
+          rustup toolchain install
+          cargo fetch
+
+      - name: Bump, commit, tag and push
+        if: steps.changes.outputs.release
+        run: |
+          last=$(git -C Y2Linux tag -l 'v*-jasii.*' --sort=-v:refname | head -1)
+          old=${last#v}
+          version="${old%.*}.$(( ${old##*.} + 1 ))"
+          (cd Y2Linux && python3 tools/production/release.py bump --version "$version")
+          for repo in Y2Reborn Y2Linux; do
+            git -C "$repo" config user.name "$(git -C "$repo" log -1 --format=%an)"
+            git -C "$repo" config user.email "$(git -C "$repo" log -1 --format=%ae)"
+            git -C "$repo" commit -am "Release v$version"
+          done
+          # Y2Reborn first: the builder pulls its main when the tag arrives.
+          git -C Y2Reborn push origin main
+          git -C Y2Linux tag "v$version"
+          git -C Y2Linux push --atomic origin main "v$version"
