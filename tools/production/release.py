@@ -146,6 +146,11 @@ def bump(args):
     text, count = re.subn(r'^version = "[^"]+"$', f'version = "{args.version}"', text, count=1, flags=re.M)
     assert count == 1, 'Reborn Cargo.toml version'
     cargo.write_text(text)
+    # Reborn's platform contract test records the release version it reads from this repository.
+    recorded = REBORN / 'crates/reborn-platform/tests/platform-contract.expected.json'
+    text = recorded.read_text()
+    assert f'value: \\"{old}-' in text, 'Reborn platform contract fixture'
+    recorded.write_text(text.replace(f'value: \\"{old}-', f'value: \\"{args.version}-'))
     subprocess.run(['cargo', 'update', '--workspace', '--offline'], cwd=REBORN, check=True)
     # The version is in every workspace crate's build hash: the old version's host build output would stay
     # forever (Y2Reborn's target/debug reached 197 GB over 132 versions, 2026-11-28).
