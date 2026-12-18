@@ -39,6 +39,12 @@ printf '%s\n' 'SEEDRNG_ARGS="--seed-dir=/data/system/entropy"' > "$target/etc/de
 mv "$target/etc/init.d/S01seedrng" "$target/etc/init.d/S03seedrng" 2>/dev/null || :
 install -m 644 "$project/initramfs/production/storage.sh" "$target/usr/lib/y2-storage.sh"
 # Never package host private keys, device calibration, or a universal login key.
+# Rebuild the private runtime on every userspace build, including resumed builds.
+rm -rf "${target:?}/usr/lib/y2-speech"
+if [ -d "$Y2_ARTIFACT_DIR/voice-root" ]; then
+    test -e "$target/usr/bin/arecord" || test -L "$target/usr/bin/arecord"
+    cp -a "$Y2_ARTIFACT_DIR/voice-root/usr/lib/y2-speech" "$target/usr/lib/"
+fi
 install -m 755 "$Y2_ARTIFACT_DIR/y2-platform-start" "$target/usr/sbin/y2-platform-start"
 # The platform is the Rust y2-platform (package y2-platform, docs/planning/PLATFORM-RUST-PORT-PLAN.md);
 # there is no Python on the player. Its other names are links it answers to by argv[0].

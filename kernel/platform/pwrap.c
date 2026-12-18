@@ -106,6 +106,10 @@ static int wrap_reg_write(void *context, unsigned reg, unsigned val)
 }
 static bool wrap_readable(struct device *dev, unsigned reg)
 {
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	if (reg == 0x4000 || reg == 0x4002 || reg == 0x4016 || reg == 0x4028)
+		return true;
+#endif
 	return !(reg & 1) && (reg <= 0xffe || (reg >= 0x8000 && reg <= 0x803e));
 }
 static bool wrap_precious(struct device *dev, unsigned reg)

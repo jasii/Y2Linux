@@ -130,7 +130,7 @@
       "path": "sound/soc/mediatek/Kconfig",
       "patch": "0022-mt6582-audio-Kconfig.patch",
       "base_sha256": "0bb03979e1b171cccf16fb727332cc24413794442e571c31a73745acd542ad70",
-      "result_sha256": "db3710fb9d8e380514d524e71f91557ed2e465f7ca08f008794d8f07a22feb95"
+      "result_sha256": "c7b120d36dd3e67a6921615be8284dba5e0e7b0a51797787ef397fddfb27f20f"
     },
     {
       "path": "drivers/mmc/core/block.c",
