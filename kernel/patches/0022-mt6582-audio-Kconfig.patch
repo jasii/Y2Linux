@@ -1,6 +1,6 @@
 --- a/sound/soc/mediatek/Kconfig
 +++ b/sound/soc/mediatek/Kconfig
-@@ -322,4 +322,16 @@
+@@ -322,4 +322,23 @@
  	  Select Y if you have such device.
  	  If unsure select "N".
  
@@ -15,5 +15,12 @@
 +	tristate "Innioasis Y2 CS43131 headphone card"
 +	depends on SND_SOC_MT6582 && I2C
 +	select SND_SOC_CS43130
++
++config SND_SOC_Y2_MIC
++	bool "Y2 built-in microphone"
++	depends on SND_SOC_Y2_CS43131=y
++	help
++	  Enable the analog microphone for offline voice search.
++	  FM and microphone share one capture interrupt.
 +
  endmenu

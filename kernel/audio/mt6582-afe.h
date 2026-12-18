@@ -45,6 +45,17 @@
 /* FM capture: memif enable bit (memif+1), AWB rate/mono in DAC_CON1, the
  * I2S-in word (CON bit31, slave, I2S format, 16-bit), ASRC 32k->48k words
  * (SetI2SASRCConfig, 48 kHz case), I00->O05 / I01->O06 in AFE_CONN2. */
+/* MT6582 AudDrv_Afe.h VUL. Microphone capture. */
+#ifdef CONFIG_SND_SOC_Y2_MIC
+#define AFE_CONN3 0x002c
+#define AFE_VUL_BASE 0x0080
+#define AFE_VUL_END 0x0088
+#define AFE_VUL_CUR 0x008c
+#define VUL_ON (1U << 3)
+#define VUL_RATE_SHIFT 16
+#define VUL_MONO (1U << 27)
+#define VUL_ROUTE 0x9U
+#endif
 #define AWB_ON (1U << 6)
 #define AWB_RATE_SHIFT 12
 #define AWB_MONO (1U << 24)

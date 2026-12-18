@@ -1,5 +1,13 @@
 # Platform v1 roadmap
 
+## Offline voice search — 2026-12-17
+
+[Updated audit](roadmap-gap-audit.md#voice-search-packaging-review--2026-12-17).
+One Y2 captured intelligible speech on both channels and ran local search.
+Prepare the analog capture path and pinned ARM runtime for review. Before
+release, test a clean integrated image for audio coexistence, suspend and
+memory headroom. No change to recovery or calibration.
+
 ## Current state — 2026-10-16: Y2Linux 1.0 Beta 7.6 (Baseline 67)
 
 The public beta line is current: **1.0 Beta 7.6** (`baseline-67`, update sequence 6100) is the latest GitHub release;

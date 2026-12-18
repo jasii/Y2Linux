@@ -1,0 +1,61 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Explicit diagnostic capture. Never select the default input or save audio.
+set -eu
+if [ "$#" -ne 1 ] || [ "$1" != "--record" ]; then
+    echo 'Run y2-mic-check --record for a four-second microphone level test.' >&2
+    exit 2
+fi
+device=$(awk -F '[-:]' '/: Y2 Mic Capture .*capture 1/ {
+    n++; pcm = sprintf("hw:%d,%d", $1, $2)
+} END { if (n == 1) print pcm }' /proc/asound/pcm)
+if [ -z "$device" ]; then
+    echo 'No unique Y2 Mic Capture device. Check the diagnostic kernel.' >&2
+    exit 1
+fi
+# Buffer before analysis so a slow CPU cannot cause an ALSA overrun.
+awk '$2 == "/tmp" && $3 == "tmpfs" { ok=1 } END { exit !ok }' /proc/mounts || {
+    echo 'A RAM-backed /tmp is required.' >&2
+    exit 1
+}
+umask 077
+sample=$(mktemp /tmp/y2-mic.XXXXXX)
+trap 'rm -f "$sample"' EXIT
+trap 'exit 1' HUP INT TERM
+echo "Recording on $device. Quiet for one second, then speak for three."
+timeout -k 1 7 arecord -q -D "$device" -t raw -d 4 -c 2 -r 48000 -f S16_LE >"$sample"
+if [ "$(wc -c <"$sample")" -ne 768000 ]; then
+    echo 'Incomplete recording.' >&2
+    exit 1
+fi
+od -An -v -t d2 "$sample" | awk '
+{
+    for (i=1; i<=NF; i++) {
+        channel = samples % 2
+        samples++
+        if (samples <= 24000) continue
+        bin = channel + 2 * (samples > 96000)
+        v = $i
+        n[bin]++; sum[bin] += v; power[bin] += v*v
+        if (v <= -32767 || v >= 32767) clips[channel]++
+    }
+}
+function level(b, p, mean, x, i) {
+    mean = sum[b]/n[b]
+    p = power[b]/n[b] - mean*mean
+    if (p <= 0) return 0
+    # The player BusyBox lacks awk math functions.
+    x = 32768
+    for (i=0; i<25; i++) x = (x+p/x)/2
+    return x
+}
+END {
+    if (samples != 384000) exit 1
+    for (c=0; c<2; c++) {
+        a=level(c); b=level(c+2)
+        printf "%s RMS quiet %.1f speech %.1f clipped %d\n", (c ? "Right" : "Left"), a,b,clips[c]
+        if (b >= 3*a && b > 50 && !clips[c]) signal=1
+    }
+    if (!signal) { print "No clear increase without clipping."; exit 1 }
+    print "Level increased. Verify with a silent control."
+}'

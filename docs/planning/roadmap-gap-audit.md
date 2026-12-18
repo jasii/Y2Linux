@@ -1,5 +1,44 @@
 # Roadmap gap audit
 
+## Voice search packaging review — 2026-12-17
+
+Rechecked jasii main 627c164, the same 17 upstream open items and no open
+jasii items. This supersedes the investigation below for the owner's request
+to prepare a release integration PR. On one Y2, register readback matched but
+capture was silent. Digital loopback worked. With Mic 5 (retained BOOTIMG
+SHA-256 ca2f93ff63ef1cf6b5a553f651826e129ce3453d9ea395c1dee2c6e44843cb18)
+the owner measured quiet/speech RMS 4/215 left, 4/209 right and understood
+both channels. Subsequent on-device English search worked, with a four-thread
+five-second benchmark at 129 MiB peak and 1732/1714 ms first/repeat decode.
+These are owner observations, no independent power or other PCB measurements.
+
+Microphone and offline ASR PARTIAL. All other coverage rows retain their
+statuses and gates. Admit source and offline package checks only. Release
+qualification remains blocked on an integrated image test covering FM
+exclusion, playback, suspend, bias shutdown, failure recovery and memory
+pressure. Preserve backup, calibration, storage and recovery boundaries.
+No milestone closure or flash authorization. Track this gap in the voice
+integration PR alongside the microphone evidence below.
+
+## Y2 microphone investigation — 2026-12-17
+
+At jasii.32 (627c164), jasii has no open issues and upstream's 17 include
+output #185 and video sync #145, with no microphone qualification. The owner
+requests local voice search. Builds 249/250 on the first revision demonstrated
+96,000 frames over two seconds of FM capture (see BETA-8-FM-PLAN.md), with
+noise and no verified station. That validates the AWB transfer only. Classy's
+20261213 beta reports Android voice input on a Y2. Its board revision and
+runtime settings are unknown. The owner's archived Y2-v1.0.0 Android image
+supports offline HAL analysis, not physical Linux microphone qualification.
+
+Coverage delta: capture PARTIAL (FM only), built-in mic NOT_RUN,
+MORE_WORK_REQUIRED. Every other coverage row retains its prior status, evidence
+and gates. Source and offline checks only. No production, memory, storage,
+recovery or calibration changes. No milestone closed. Next gate is a deliberately
+enabled diagnostic kernel, owner test of the analog path, power restoration,
+FM exclusion and playback regression checks. No approval to flash or publish.
+See [microphone test](../knowledge/y2-microphone.md).
+
 ## POWER-FINAL-06 INFRASYS power-down bring-up admission — 2026-10-09
 
 Standing milestone-boundary audit before materially changing hardware/memory scope, using real hardware
