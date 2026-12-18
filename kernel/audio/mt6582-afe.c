@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* MT6582 playback AFE, adapted from Chris Hendrickson's GPL-2.0 donor
  * mt6582-afe-pcm.c. MediaTek FE/BE topology with Linux 6.18 managed DMA,
- * runtime PM and synchronized IRQ lifetime. The one capture is the MT6627 FM
- * tuner (stock HAL indirect path, see mt6582-afe.h); no board policy.
+ * runtime PM and synchronized IRQ lifetime. FM and the diagnostic mic
+ * share IRQ2, with AWB for FM and VUL for diagnostic inputs.
  */
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
@@ -14,9 +14,17 @@
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 #include "mt6582-afe.h"
+#ifdef CONFIG_SND_SOC_Y2_MIC
+#include <linux/of_platform.h>
+#include "y2-mic.h"
+#endif
 #include "/project/kernel/platform/boot.h"
 
 struct mt6582_afe {
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	struct y2_mic mic;
+	bool vul;
+#endif
 	struct device *dev;
 	struct regmap *regmap;
 	struct clk_bulk_data clocks[3];
@@ -59,8 +67,15 @@ static void mt6582_capture_stop(struct mt6582_afe *afe)
 	/* Called with the private spinlock held, or before IRQ registration. */
 	regmap_update_bits(afe->regmap, AFE_IRQ_CON, IRQ2, 0);
 	regmap_update_bits(afe->regmap, AFE_DAC_CON0, AWB_ON, 0);
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	regmap_update_bits(afe->regmap, AFE_DAC_CON0, VUL_ON, 0);
+#endif
 	regmap_write(afe->regmap, AFE_IRQ_CLR, IRQ2);
 	afe->capturing = false;
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	if (y2_mic_off(&afe->mic, afe->regmap))
+		dev_err_ratelimited(afe->dev, "mic restore incomplete\n");
+#endif
 }
 
 /* The FM source module, in AudioFMResourceManager::SetFmSourceModuleEnable
@@ -294,7 +309,34 @@ static int mt6582_fm_open(struct snd_pcm_substream *substream, struct snd_soc_da
 		ret = snd_pcm_hw_constraint_integer(substream->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
 	if (ret < 0)
 		return ret;
-	WRITE_ONCE(afe->capture, substream);
+	/* Only one capture stream may own IRQ2. */
+	if (cmpxchg(&afe->capture, NULL, substream))
+		return -EBUSY;
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	afe->vul = dai->id != 2;
+	if (afe->mic.pending) {
+		WRITE_ONCE(afe->capture, NULL);
+		return -EIO;
+	}
+	if (dai->id == 3 && !afe->mic.pmic) {
+		struct device_node *node;
+		struct platform_device *wrap;
+
+		/* The Y2 wrapper is a built-in, non-unbindable regmap owner. */
+		node = of_find_compatible_node(NULL, NULL, "innioasis,y2-pwrap");
+		wrap = of_find_device_by_node(node);
+		of_node_put(node);
+		if (wrap) {
+			if (device_is_bound(&wrap->dev))
+				afe->mic.pmic = dev_get_regmap(&wrap->dev, NULL);
+			put_device(&wrap->dev);
+		}
+		if (!afe->mic.pmic) {
+			WRITE_ONCE(afe->capture, NULL);
+			return -ENODEV;
+		}
+	}
+#endif
 	return 0;
 }
 
@@ -307,7 +349,8 @@ static int mt6582_fm_free(struct snd_pcm_substream *substream, struct snd_soc_da
 	mt6582_capture_stop(afe);
 	spin_unlock_irqrestore(&afe->lock, flags);
 	synchronize_irq(afe->irq);
-	mt6582_fm_input_off(afe);
+	if (dai->id == 2)
+		mt6582_fm_input_off(afe);
 	return 0;
 }
 
@@ -331,6 +374,19 @@ static int mt6582_fm_params(struct snd_pcm_substream *substream,
 	    params_format(params) != SNDRV_PCM_FORMAT_S16_LE ||
 	    !mt6582_dma_valid(runtime->dma_addr, bytes))
 		return -EINVAL;
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	if (afe->vul) {
+		ret = regmap_write(afe->regmap, AFE_VUL_BASE, lower_32_bits(runtime->dma_addr));
+		if (!ret)
+			ret = regmap_write(afe->regmap, AFE_VUL_END,
+					   lower_32_bits(runtime->dma_addr) + bytes - 1);
+		if (!ret)
+			ret = regmap_update_bits(afe->regmap, AFE_DAC_CON1,
+						 (0xfU << VUL_RATE_SHIFT) | VUL_MONO,
+						 mt6582_rate_code(FM_RATE) << VUL_RATE_SHIFT);
+		return ret;
+	}
+#endif
 	ret = regmap_write(afe->regmap, AFE_AWB_BASE, lower_32_bits(runtime->dma_addr));
 	if (!ret)
 		ret = regmap_write(afe->regmap, AFE_AWB_END, lower_32_bits(runtime->dma_addr) + bytes - 1);
@@ -361,6 +417,13 @@ static int mt6582_fm_trigger(struct snd_pcm_substream *substream, int cmd,
 			ret = -EINVAL;
 			break;
 		}
+#ifdef CONFIG_SND_SOC_Y2_MIC
+		if (afe->vul) {
+			ret = y2_mic_on(&afe->mic, afe->regmap);
+			if (ret)
+				break;
+		}
+#endif
 		ret = regmap_update_bits(afe->regmap, AFE_IRQ_CNT2, 0x3ffff,
 					 substream->runtime->period_size);
 		if (!ret)
@@ -368,8 +431,14 @@ static int mt6582_fm_trigger(struct snd_pcm_substream *substream, int cmd,
 						 mt6582_rate_code(FM_RATE) << 8);
 		if (!ret)
 			ret = regmap_write(afe->regmap, AFE_IRQ_CLR, IRQ2);
-		if (!ret)
-			ret = regmap_update_bits(afe->regmap, AFE_DAC_CON0, AWB_ON, AWB_ON);
+		if (!ret) {
+			unsigned enable = AWB_ON;
+#ifdef CONFIG_SND_SOC_Y2_MIC
+			if (afe->vul)
+				enable = VUL_ON;
+#endif
+			ret = regmap_update_bits(afe->regmap, AFE_DAC_CON0, enable, enable);
+		}
 		if (!ret)
 			ret = regmap_update_bits(afe->regmap, AFE_IRQ_CON, IRQ2, IRQ2);
 		if (ret)
@@ -435,15 +504,19 @@ static const struct snd_soc_dai_ops mt6582_i2s_ops = {
 	.set_fmt = mt6582_i2s_fmt,
 };
 
+#define MT6582_CAPTURE(_name) { .stream_name = _name, .channels_min = 2, \
+	.channels_max = 2, .rates = SNDRV_PCM_RATE_48000, \
+	.formats = SNDRV_PCM_FMTBIT_S16_LE }
 #define MT6582_PLAYBACK(_name) { .stream_name = _name, .channels_min = 2, \
 	.channels_max = 2, .rates = SNDRV_PCM_RATE_44100, \
 	.formats = SNDRV_PCM_FMTBIT_S16_LE }
 static struct snd_soc_dai_driver mt6582_dais[] = {
 	{ .name = "DL1", .id = 0, .playback = MT6582_PLAYBACK("DL1"), .ops = &mt6582_fe_ops },
 	{ .name = "I2S", .id = 1, .playback = MT6582_PLAYBACK("I2S Playback"), .ops = &mt6582_i2s_ops },
-	{ .name = "FM", .id = 2, .ops = &mt6582_fm_ops,
-	  .capture = { .stream_name = "FM Capture", .channels_min = 2, .channels_max = 2,
-		       .rates = SNDRV_PCM_RATE_48000, .formats = SNDRV_PCM_FMTBIT_S16_LE } },
+	{ .name = "FM", .id = 2, .ops = &mt6582_fm_ops, .capture = MT6582_CAPTURE("FM Capture") },
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	{ .name = "MIC", .id = 3, .ops = &mt6582_fm_ops, .capture = MT6582_CAPTURE("Mic Capture") },
+#endif
 };
 static const struct snd_soc_dapm_route mt6582_routes[] = {
 	{ "I2S Playback", NULL, "DL1" },
@@ -454,10 +527,16 @@ static snd_pcm_uframes_t mt6582_pointer(struct snd_soc_component *component,
 {
 	struct mt6582_afe *afe = snd_soc_component_get_drvdata(component);
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	unsigned cur;
+	unsigned cur, reg = AFE_DL1_CUR;
 
-	if (regmap_read(afe->regmap, substream->stream == SNDRV_PCM_STREAM_CAPTURE ?
-			AFE_AWB_CUR : AFE_DL1_CUR, &cur))
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		reg = AFE_AWB_CUR;
+#ifdef CONFIG_SND_SOC_Y2_MIC
+		if (afe->vul)
+			reg = AFE_VUL_CUR;
+#endif
+	}
+	if (regmap_read(afe->regmap, reg, &cur))
 		return 0;
 	return bytes_to_frames(runtime, mt6582_pointer_bytes(lower_32_bits(runtime->dma_addr),
 							    cur, runtime->dma_bytes));
@@ -494,6 +573,10 @@ static int mt6582_runtime_resume(struct device *dev)
 		ret = regmap_write(afe->regmap, AFE_IRQ_CLR, 0xff);
 	if (!ret)
 		ret = regmap_update_bits(afe->regmap, AFE_DAC_CON0, AFE_ON | DL1_ON | AWB_ON, AFE_ON);
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	if (!ret)
+		ret = regmap_update_bits(afe->regmap, AFE_DAC_CON0, VUL_ON, 0);
+#endif
 	if (!ret) {
 		if (afe->irq_ready)
 			enable_irq(afe->irq);
