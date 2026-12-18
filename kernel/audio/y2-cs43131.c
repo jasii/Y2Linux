@@ -15,10 +15,12 @@
 #include "../../codecs/cs43130.h"
 #include "/project/kernel/platform/boot.h"
 
+#define Y2_LINKS (3 + IS_ENABLED(CONFIG_SND_SOC_Y2_MIC))
+
 struct y2_audio {
 	struct snd_soc_card card;
-	struct snd_soc_dai_link links[3];
-	struct snd_soc_dai_link_component cpus[3], codecs[3], platforms[3];
+	struct snd_soc_dai_link links[Y2_LINKS];
+	struct snd_soc_dai_link_component cpus[Y2_LINKS], codecs[Y2_LINKS], platforms[Y2_LINKS];
 	struct snd_soc_aux_dev amp;
 };
 static int y2_codec_params(struct snd_pcm_substream *s, struct snd_pcm_hw_params *params)
@@ -204,9 +206,9 @@ static int y2_audio_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	y2->amp.dlc.of_node = amp;
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < Y2_LINKS; i++) {
 		y2->cpus[i].of_node = afe;
-		y2->cpus[i].dai_name = i == 2 ? "FM" : i ? "I2S" : "DL1";
+		y2->cpus[i].dai_name = i == 3 ? "MIC" : i == 2 ? "FM" : i ? "I2S" : "DL1";
 		y2->platforms[i].of_node = afe;
 		y2->links[i].cpus = &y2->cpus[i];
 		y2->links[i].num_cpus = 1;
@@ -239,6 +241,12 @@ static int y2_audio_probe(struct platform_device *pdev)
 	y2->links[2].name = "Y2 FM Capture";
 	y2->links[2].stream_name = "Y2 FM Capture";
 	y2->links[2].capture_only = 1;
+#ifdef CONFIG_SND_SOC_Y2_MIC
+	y2->codecs[3] = y2->codecs[2];
+	y2->links[3].name = "Y2 Mic Capture";
+	y2->links[3].stream_name = "Y2 Mic Capture";
+	y2->links[3].capture_only = 1;
+#endif
 	y2->card = (struct snd_soc_card) {
 		.name = "Y2Audio", .owner = THIS_MODULE, .dev = dev,
 		.dai_link = y2->links, .num_links = ARRAY_SIZE(y2->links),
