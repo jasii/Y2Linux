@@ -7,6 +7,13 @@ from tools.production import spotify
 
 
 class SpotifyStage(unittest.TestCase):
+    def test_daemon_inputs_ship_with_the_platform(self):
+        directory = Path(__file__).resolve().parents[1] / "tools/production/spotifyd"
+        self.assertEqual(spotify.ASSETS, directory)
+        for name in (*spotify.PATCHES, "rs.spotifyd.conf"):
+            with self.subTest(name=name):
+                self.assertTrue((directory / name).is_file())
+
     def test_old_reborn_removes_helpers_without_sdk_or_network(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -32,5 +39,5 @@ class SpotifyStage(unittest.TestCase):
             out = Path(tmp)
             (out / spotify.SHA).write_bytes(b"bad download")
             with self.assertRaisesRegex(ValueError, "Corrupt spotifyd cache"):
-                spotify.source(out, out, out)
+                spotify.source(out, out)
             self.assertFalse((out / ("spotifyd-" + spotify.REV)).exists())
