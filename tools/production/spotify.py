@@ -78,7 +78,9 @@ def stage(reborn, cache, out, ppd):
             (daemon, "spotifyd", ["--no-default-features", "--features", "dbus_mpris"]),
         ):
             manifest = ["--manifest-path", project / "Cargo.toml", "--locked"]
-            subprocess.run([cargo, "fetch", *manifest, "--target", TARGET],
+            # ARM-only fetch can miss host dependencies of build scripts and
+            # proc macros. Populate the locked graph before going offline.
+            subprocess.run([cargo, "fetch", *manifest],
                            cwd=work, env=env, check=True)
             subprocess.run([cargo, "build", *manifest, "--offline", "--release",
                             "--target", TARGET, *flags], cwd=work, env=env, check=True)
