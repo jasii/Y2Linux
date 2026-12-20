@@ -177,9 +177,13 @@ impl Controller {
     }
 
     fn pair(&mut self, address: &str) -> Reply {
-        let Some(path) = self.world.devices.get(address).map(|d| d.path.clone()) else {
+        let Some(dev) = self.world.devices.get(address) else {
             return Reply::refused("device_not_found");
         };
+        if dev.paired || dev.bonded {
+            return self.pair_again(address);
+        }
+        let path = dev.path.clone();
         let Some(owner) = self.world.bluez.clone() else {
             return Reply::refused("bluetooth_not_ready");
         };
@@ -194,6 +198,47 @@ impl Controller {
             bus.call(target, (), Kind::Pair(address.to_owned()), PAIR_DEADLINE);
         }
         Reply::done()
+    }
+
+    /// Pair for headphones that are still paired: the headphones may have lost their half of the
+    /// pairing (reset, or paired with too many devices), and then every link fails its security
+    /// check. BlueZ's Pair on a paired device cannot replace the old key (a speaker that also
+    /// speaks Bluetooth LE got an LE pairing, declined at once: Y2Reborn #292, Bose SoundLink Flex
+    /// 2). So, like a phone's Forget + Pair: remove the old pairing, look for the headphones, and
+    /// pair them once they show up unpaired (`repair_found`).
+    fn pair_again(&mut self, address: &str) -> Reply {
+        self.journal
+            .event("pair_again", serde_json::json!({"address": address}));
+        let reply = self.forget(address);
+        if !reply.ok {
+            return reply;
+        }
+        self.failure = None;
+        self.repair = Some((address.to_owned(), Instant::now() + PAIR_DEADLINE));
+        self.scan(true)
+    }
+
+    /// The headphones whose old pairing was removed are back, unpaired: pair them now.
+    pub(super) fn repair_found(&mut self, now: Instant) {
+        let Some((address, until)) = self.repair.clone() else {
+            return;
+        };
+        if self
+            .world
+            .devices
+            .get(&address)
+            .is_some_and(|d| !d.paired && !d.bonded)
+        {
+            self.repair = None;
+            let _ = self.pair(&address);
+        } else if until <= now {
+            self.repair = None;
+            self.fail(
+                "pair_failed",
+                "Couldn't find the headphones again. Put them in pairing mode and try again.",
+                Some(&address),
+            );
+        }
     }
 
     fn connect(&mut self, address: &str) -> Reply {
@@ -314,6 +359,13 @@ impl Controller {
         ) else {
             return Reply::refused("no_absolute_volume");
         };
+        if self
+            .records
+            .get(address)
+            .is_some_and(|r| r.no_absolute_volume)
+        {
+            return Reply::refused("no_absolute_volume");
+        }
         if let Some(bus) = self.bus.as_mut() {
             let target = (
                 owner.as_str(),
@@ -324,7 +376,7 @@ impl Controller {
             bus.set(
                 target,
                 volume.min(127) as u16,
-                Kind::Volume,
+                Kind::Volume(address.to_owned()),
                 Duration::from_secs(2),
             );
         }

@@ -65,7 +65,7 @@ pub(super) const COMMANDS: [(&str, &[&str], f64, usize); 13] = [
 ];
 
 /// Files copied whole (logs keep their newest end). Globs are bounded by `Root::glob`.
-pub(super) const FILES: [&str; 70] = [
+pub(super) const FILES: [&str; 71] = [
     "/sys/fs/pstore/*",
     "/data/logs/system.log",
     "/data/logs/system.log.0",
@@ -105,6 +105,7 @@ pub(super) const FILES: [&str; 70] = [
     "/sys/fs/ext4/*/first_error_time",
     "/sys/devices/platform/11200000.usb/status",
     "/sys/devices/platform/11200000.usb/rxdiag",
+    "/sys/devices/platform/11200000.usb/uart_switch",
     "/data/system/platform/boot.json",
     "/data/system/platform/previous-boot-evidence.json",
     "/data/system/platform/power-journal.jsonl",

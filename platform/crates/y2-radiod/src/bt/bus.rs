@@ -29,7 +29,8 @@ pub enum Kind {
         address: String,
         codec: String,
     },
-    Volume,
+    /// An absolute volume for this headset.
+    Volume(String),
     Remove(String),
     /// A call whose answer changes nothing (CancelPairing).
     Quiet,

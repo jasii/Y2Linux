@@ -88,6 +88,16 @@ class Summary(unittest.TestCase):
                       'slowest 310 us, 7 over 100 us, 1 pauses', text)
         self.assertNotIn('kernel sleep', quiet)
 
+    def test_boot_in_uart_over_usb_mode_is_named(self):
+        switched = 'stage=2\ninitial_1121086b=5e valid=1\ninitial_1121086e=6 valid=1\n'
+        normal = 'stage=6\ninitial_1121086b=2 valid=1\n'
+        undone = 'inherited_select=0x1 phy_6b=0x5e phy_6e=0x6 result=0x3 select=0\n'
+        self.assertEqual(summary.uart_over_usb(switched, None),
+                         '  boot started in UART-over-USB mode (PHY 0x6b=5e, F47)')
+        self.assertTrue(summary.uart_over_usb(switched, undone).endswith('undone: ' + undone.strip()))
+        self.assertIsNone(summary.uart_over_usb(normal, undone))
+        self.assertIsNone(summary.uart_over_usb(None, None))
+
 
 if __name__ == '__main__':
     unittest.main()

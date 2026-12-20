@@ -229,6 +229,28 @@ int main(void)
         self.assertIn('DSI register reads still lag after 3 power cycles', poweron)
         self.assertNotIn('still lag', poweron[:poweron.index('dev_err(dev,')])
 
+    def test_a_double_read_dsi_sends_no_power_down_in_video_mode(self):
+        # F89: 22 of 26 double-read boots on 9.3.63-9.3.67 froze at the first screen-off, where
+        # the GC9503V power-down met a DSI that could not leave video mode. A command that finds
+        # video mode on such a boot fails before the engine is touched; a timed-out switch to
+        # command mode fails every later command until the next power-on, without restarting
+        # the stuck engine.
+        dsi = (ROOT / 'kernel/patches/0017-mt6582-dsi.patch').read_text()
+        transfer = dsi[dsi.index('return -EHOSTDOWN;'):]
+        read = transfer.index('dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);')
+        guard = transfer.index('(dsi_mode & MODE) && READ_ONCE(y2_dsi_twice)) {')
+        stop = transfer.index('mtk_dsi_stop(dsi);')
+        self.assertLess(read, guard)
+        self.assertLess(guard, stop)
+        self.assertIn('return -EIO;', transfer[guard:guard + 300])
+        stuck = transfer.index('if (dsi->driver_data->mt6582 && dsi->y2_cmd_stuck) {')
+        self.assertLess(stuck, read)
+        failed = transfer[stop:transfer.index('goto restore_dsi_mode;', stop)]
+        self.assertIn('dsi->y2_cmd_stuck = true;', failed)
+        self.assertIn('return ret;', failed)
+        # The first power-on (refcount 0 -> 1) clears it.
+        self.assertIn(' 	if (++dsi->refcount != 1)\n \t\treturn 0;\n+	dsi->y2_cmd_stuck = false;\n', dsi)
+
     def test_no_panel_read_goes_out_while_dsi_reads_need_the_double_read(self):
         # F17 (3e55b45e): the only double-read boot that sent the stock ID reads
         # (lcm=0-st7701) got 0 bytes and never streamed; readb() bypasses the
@@ -365,17 +387,23 @@ struct mipi_dsi_driver { int (*probe)(struct mipi_dsi_device *); void (*remove)(
 #define MIPI_DSI_MODE_VIDEO 1
 #define MIPI_DSI_MODE_VIDEO_SYNC_PULSE 2
 #define MIPI_DSI_MODE_LPM 4
-extern int panel_reset_asserted, panel_lit, panel_writes, dcs_read_ok;
-static inline void panel_saw(u8 cmd)
-{ panel_writes++; if (cmd == 0x10) panel_lit = 0; if (cmd == 0x29 && !panel_reset_asserted) panel_lit = 1; }
+extern int panel_reset_asserted, panel_lit, panel_writes, dcs_read_ok, dsi_refuses;
+/* dsi_refuses: the DSI host fails every write at once (F89: video mode at a
+ * screen-off on a double-read boot), so nothing reaches the panel. */
+static inline int panel_saw(u8 cmd)
+{
+	if (dsi_refuses) return -EIO;
+	panel_writes++; if (cmd == 0x10) panel_lit = 0; if (cmd == 0x29 && !panel_reset_asserted) panel_lit = 1;
+	return 0;
+}
 static inline ssize_t mipi_dsi_dcs_write(struct mipi_dsi_device *d, u8 c, const void *p, size_t n)
-{ (void)d; (void)p; (void)n; panel_saw(c); return 0; }
+{ (void)d; (void)p; (void)n; return panel_saw(c); }
 static inline ssize_t mipi_dsi_generic_write(struct mipi_dsi_device *d, const void *p, size_t n)
-{ (void)d; (void)n; panel_saw(((const u8 *)p)[0]); return 0; }
-static inline int mipi_dsi_dcs_exit_sleep_mode(struct mipi_dsi_device *d) { (void)d; panel_saw(0x11); return 0; }
-static inline int mipi_dsi_dcs_set_display_on(struct mipi_dsi_device *d) { (void)d; panel_saw(0x29); return 0; }
-static inline int mipi_dsi_dcs_set_display_off(struct mipi_dsi_device *d) { (void)d; panel_saw(0x28); return 0; }
-static inline int mipi_dsi_dcs_enter_sleep_mode(struct mipi_dsi_device *d) { (void)d; panel_saw(0x10); return 0; }
+{ (void)d; (void)n; return panel_saw(((const u8 *)p)[0]); }
+static inline int mipi_dsi_dcs_exit_sleep_mode(struct mipi_dsi_device *d) { (void)d; return panel_saw(0x11); }
+static inline int mipi_dsi_dcs_set_display_on(struct mipi_dsi_device *d) { (void)d; return panel_saw(0x29); }
+static inline int mipi_dsi_dcs_set_display_off(struct mipi_dsi_device *d) { (void)d; return panel_saw(0x28); }
+static inline int mipi_dsi_dcs_enter_sleep_mode(struct mipi_dsi_device *d) { (void)d; return panel_saw(0x10); }
 static inline int mipi_dsi_set_maximum_return_packet_size(struct mipi_dsi_device *d, u32 n) { (void)d; (void)n; return 0; }
 static inline ssize_t mipi_dsi_dcs_read(struct mipi_dsi_device *d, u8 c, void *b, size_t n)
 { (void)d; (void)c; (void)b; return dcs_read_ok ? (ssize_t)n : -EIO; }
@@ -391,7 +419,7 @@ static inline void *devm_kzalloc(struct device *d, size_t n, int f)
 
 PANEL_HARNESS = r"""
 #include "PANEL_C"
-int panel_reset_asserted, panel_lit = 1, panel_writes, dcs_read_ok;
+int panel_reset_asserted, panel_lit = 1, panel_writes, dcs_read_ok, dsi_refuses;
 static int lk_panel;
 int y2_boot_panel(void) { return lk_panel; }
 static struct mipi_dsi_device dsi;
@@ -413,10 +441,13 @@ static void boot(int lk, int hint, bool stock)
 int main(int argc, char **argv)
 {
 	int lk = atoi(argv[1]), hint = atoi(argv[2]), arm = atoi(argv[3]), stock = atoi(argv[4]);
+	int refuse = argc > 5 ? atoi(argv[5]) : 0;
 	boot(lk, hint, stock);
 	int writes_at_boot = panel_writes;
 	power_down = arm;
+	dsi_refuses = refuse;
 	drm_off();                    /* first screen-off, then the night */
+	dsi_refuses = 0;
 	int lit_first_sleep = panel_lit, writes_first_off = panel_writes - writes_at_boot;
 	drm_on();                     /* wake */
 	int lit_after_wake = panel_lit;
@@ -433,7 +464,7 @@ int main(int argc, char **argv)
 class FirstSleepAfterBoot(unittest.TestCase):
     """F86: the LK-lit panel is powered down at the first screen-off after a boot too."""
 
-    def run_boot(self, lk, hint, arm, stock):
+    def run_boot(self, lk, hint, arm, stock, refuse=0):
         import subprocess, tempfile
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -445,7 +476,7 @@ class FirstSleepAfterBoot(unittest.TestCase):
             (base / 't.c').write_text(harness)
             subprocess.run(['cc', '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-function',
                             '-I', str(base / 'include'), '-o', str(base / 't'), str(base / 't.c')], check=True)
-            result = subprocess.run([str(base / 't'), str(lk), str(hint), str(arm), str(stock)],
+            result = subprocess.run([str(base / 't'), str(lk), str(hint), str(arm), str(stock), str(refuse)],
                                     capture_output=True, text=True, check=True)
         names = ('writes_at_boot', 'lit_first_sleep', 'first_off_sent', 'lit_after_wake',
                  'lit_second_sleep', 'lit_at_end', 'kind')
@@ -469,6 +500,17 @@ class FirstSleepAfterBoot(unittest.TestCase):
         # lcm=0-st7701, ID reads failed at the first modeset: the record armed later decides.
         r = self.run_boot(lk=0, hint=1, arm=1, stock=1)
         self.assertEqual((r['lit_first_sleep'], r['lit_after_wake'], r['kind']), (0, 1, 1))
+
+    def test_a_dsi_that_refuses_the_power_down_still_leaves_the_panel_dark(self):
+        # F89: on a double-read boot the DSI fails the first screen-off's commands at once (no
+        # DSI traffic, no freeze); the power-down falls back to reset low, which keeps F86's
+        # dark first sleep, and the wake replays the full init.
+        for lk, stock in ((1, 1), (1, 0), (2, 1)):
+            with self.subTest(lk=lk, stock=stock):
+                r = self.run_boot(lk=lk, hint=0, arm=1, stock=stock, refuse=1)
+                self.assertEqual(r['first_off_sent'], 0)
+                self.assertEqual((r['lit_first_sleep'], r['lit_after_wake']), (0, 1))
+                self.assertEqual((r['lit_second_sleep'], r['lit_at_end']), (0, 1))
 
     def test_power_down_off_never_touches_the_panel(self):
         r = self.run_boot(lk=1, hint=0, arm=0, stock=1)

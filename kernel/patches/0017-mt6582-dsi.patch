@@ -35,7 +35,7 @@
  	const u32 reg_cmdq_off;
  	const u32 reg_vm_cmd_off;
  	const u32 reg_shadow_dbg_off;
-@@ -196,6 +203,20 @@
+@@ -196,6 +203,23 @@
  };
  
  struct mtk_dsi {
@@ -46,6 +46,9 @@
 +    unsigned y2_samples, y2_irqs;
 +    /* Programmed while register reads lagged (POWER-FINAL-44): see host_transfer. */
 +    bool y2_regs_lag;
++    /* F89: a command's switch to command mode timed out; no further command
++     * goes out until the next power-on programs the engine afresh. */
++    bool y2_cmd_stuck;
 +    struct drm_crtc *y2_crtc;
 +    bool y2_vblank;
 +    /* F17 (3e55b45e): vblank count at enable and DSI restarts since then. */
@@ -56,7 +59,7 @@
  	struct device *dev;
  	struct mipi_dsi_host host;
  	struct drm_encoder encoder;
-@@ -225,6 +246,160 @@
+@@ -225,6 +249,160 @@
  	const struct mtk_dsi_driver_data *driver_data;
  };
  
@@ -217,7 +220,7 @@
  static inline struct mtk_dsi *bridge_to_dsi(struct drm_bridge *b)
  {
  	return container_of(b, struct mtk_dsi, bridge);
-@@ -265,6 +440,22 @@
+@@ -265,6 +443,22 @@
  	timing->clk_hs_zero = timing->clk_hs_trail * 4;
  	timing->clk_hs_exit = 2 * timing->clk_hs_trail;
  
@@ -240,12 +243,10 @@
  	timcon0 = FIELD_PREP(LPX, timing->lpx) |
  		  FIELD_PREP(HS_PREP, timing->da_hs_prepare) |
  		  FIELD_PREP(HS_ZERO, timing->da_hs_zero) |
-@@ -287,6 +478,25 @@
- 	writel(timcon1, dsi->regs + DSI_PHY_TIMECON1);
- 	writel(timcon2, dsi->regs + DSI_PHY_TIMECON2);
+@@ -289,6 +483,25 @@
  	writel(timcon3, dsi->regs + DSI_PHY_TIMECON3);
-+}
-+
+ }
+ 
 +/* POWER-FINAL-44: on some boots (archive 20261016/143, the restart-entered
 + * recovery after 43's install) the DSI register port answers every read with
 + * the data of the previous read: the whole register file reads shifted by one
@@ -263,10 +264,12 @@
 +	dev_warn(dsi->dev, "Y2SCAN DSI read-back ps=%08x vact=%08x expected vact=%08x dcm1=%08x\n",
 +		 ps, vact, dsi->vm.vactive, dsi->y2_mm ? readl(dsi->y2_mm + 0x12c) : 0xdeadbeef);
 +	return true;
- }
- 
++}
++
  static void mtk_dsi_enable(struct mtk_dsi *dsi)
-@@ -643,13 +853,24 @@
+ {
+ 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_EN, DSI_EN);
+@@ -643,13 +856,24 @@
  	u32 status, tmp;
  	u32 flag = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
  
@@ -291,7 +294,7 @@
  
  		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
  		mtk_dsi_irq_data_set(dsi, status);
-@@ -677,6 +898,8 @@
+@@ -677,14 +901,17 @@
  	struct device *dev = dsi->host.dev;
  	int ret;
  	u32 bit_per_pixel;
@@ -300,7 +303,8 @@
  
  	if (++dsi->refcount != 1)
  		return 0;
-@@ -684,7 +907,7 @@
++	dsi->y2_cmd_stuck = false;
+ 
  	ret = mipi_dsi_pixel_format_to_bpp(dsi->format);
  	if (ret < 0) {
  		dev_err(dev, "Unknown MIPI DSI format %d\n", dsi->format);
@@ -309,7 +313,7 @@
  	}
  	bit_per_pixel = ret;
  
-@@ -697,7 +920,10 @@
+@@ -697,7 +924,10 @@
  		goto err_refcount;
  	}
  
@@ -321,7 +325,7 @@
  
  	ret = clk_prepare_enable(dsi->engine_clk);
  	if (ret < 0) {
-@@ -711,6 +937,7 @@
+@@ -711,6 +941,7 @@
  		goto err_disable_engine_clk;
  	}
  
@@ -329,7 +333,7 @@
  	mtk_dsi_enable(dsi);
  
  	if (dsi->driver_data->has_shadow_ctl)
-@@ -724,6 +951,30 @@
+@@ -724,6 +955,30 @@
  	mtk_dsi_set_vm_cmd(dsi);
  	mtk_dsi_config_vdo_timing(dsi);
  	mtk_dsi_set_interrupt_enable(dsi);
@@ -360,7 +364,7 @@
  
  	return 0;
  err_disable_engine_clk:
-@@ -798,6 +1049,37 @@
+@@ -798,6 +1053,37 @@
  	dsi->enabled = true;
  }
  
@@ -398,7 +402,7 @@
  static void mtk_output_dsi_disable(struct mtk_dsi *dsi)
  {
  	if (!dsi->enabled)
-@@ -831,6 +1113,11 @@
+@@ -831,6 +1117,11 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -410,7 +414,7 @@
  	mtk_output_dsi_disable(dsi);
  }
  
-@@ -843,6 +1130,17 @@
+@@ -843,6 +1134,17 @@
  		return;
  
  	mtk_output_dsi_enable(dsi);
@@ -428,7 +432,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
-@@ -1124,6 +1422,30 @@
+@@ -1124,12 +1426,62 @@
  	u32 dsi_mode;
  	int ret, i;
  
@@ -456,10 +460,43 @@
 +				     msg->tx_len ? *(const u8 *)msg->tx_buf : 0);
 +		return -EIO;
 +	}
++	/* F89: after one command's switch to command mode timed out, the next
++	 * ones would stop and restart a stuck video engine 14 times over. */
++	if (dsi->driver_data->mt6582 && dsi->y2_cmd_stuck) {
++		dev_warn_ratelimited(dsi->dev, "DCS 0x%02x skipped: the DSI did not leave video mode\n",
++				     msg->tx_len ? *(const u8 *)msg->tx_buf : 0);
++		return -EIO;
++	}
  	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
++	/* F89 (9.3.63-9.3.67): on a double-read boot, a command that finds the
++	 * engine still in video mode is the panel's power-down at a screen-off
++	 * (prepare runs after power-on, in command mode). There the vblank wait
++	 * and the switch to command mode time out, and with the GC9503V's
++	 * power-down sequence the player froze until the watchdog restarted it
++	 * (22 of 26 such boots). Fail at once: the panel falls back to reset low
++	 * without any DSI traffic, which also powers it down (ledger F86), and the
++	 * next screen-on pulses reset and replays the full init. */
++	if (dsi->driver_data->mt6582 && (dsi_mode & MODE) && READ_ONCE(y2_dsi_twice)) {
++		dev_warn_ratelimited(dsi->dev, "DCS 0x%02x skipped: video mode on a double-read boot; panel goes to reset low\n",
++				     msg->tx_len ? *(const u8 *)msg->tx_buf : 0);
++		return -EIO;
++	}
  	if (dsi_mode & MODE) {
  		mtk_dsi_stop(dsi);
-@@ -1189,6 +1511,88 @@
+ 		ret = mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
+-		if (ret)
++		if (ret) {
++			if (dsi->driver_data->mt6582) {
++				/* Leave the stuck engine stopped: the power-off follows. */
++				dsi->y2_cmd_stuck = true;
++				return ret;
++			}
+ 			goto restore_dsi_mode;
++		}
+ 	}
+ 
+ 	if (MTK_DSI_HOST_IS_READ(msg->type))
+@@ -1189,6 +1541,88 @@
  	.transfer = mtk_dsi_host_transfer,
  };
  
@@ -548,7 +585,7 @@
  static int mtk_dsi_probe(struct platform_device *pdev)
  {
  	struct mtk_dsi *dsi;
-@@ -1230,26 +1634,78 @@
+@@ -1230,26 +1664,78 @@
  	if (irq_num < 0)
  		return irq_num;
  
@@ -647,7 +684,7 @@
  
  	return 0;
  }
-@@ -1258,6 +1714,11 @@
+@@ -1258,6 +1744,11 @@
  {
  	struct mtk_dsi *dsi = platform_get_drvdata(pdev);
  
@@ -659,19 +696,19 @@
  	mtk_output_dsi_disable(dsi);
  	mipi_dsi_host_unregister(&dsi->host);
  }
-@@ -1272,6 +1733,11 @@
- 	.reg_cmdq_off = 0x180,
- 	.reg_vm_cmd_off = 0x130,
+@@ -1274,6 +1765,11 @@
  	.reg_shadow_dbg_off = 0x190
-+};
-+
+ };
+ 
 +static const struct mtk_dsi_driver_data mt6582_dsi_driver_data = {
 + .mt6582 = true, .reg_cmdq_off = 0x180, .reg_vm_cmd_off = 0x130,
 + .reg_shadow_dbg_off = 0x190,
- };
- 
++};
++
  static const struct mtk_dsi_driver_data mt8183_dsi_driver_data = {
-@@ -1301,6 +1767,7 @@
+ 	.reg_cmdq_off = 0x200,
+ 	.reg_vm_cmd_off = 0x130,
+@@ -1301,6 +1797,7 @@
  };
  
  static const struct of_device_id mtk_dsi_of_match[] = {
