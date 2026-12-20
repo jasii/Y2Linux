@@ -18,7 +18,8 @@ impl Controller {
         match call.kind {
             Kind::Power(on) => self.powered(on, answer),
             Kind::Connect(address) => self.connect_answer(&address, answer),
-            Kind::Cancel(_) | Kind::Volume | Kind::Quiet | Kind::Profile => {}
+            Kind::Cancel(_) | Kind::Quiet | Kind::Profile => {}
+            Kind::Volume(address) => self.volume_answer(&address, &answer),
             Kind::Disconnect(address) => {
                 if answer.is_err() {
                     let message = "Couldn't disconnect. Try again.";
@@ -38,6 +39,24 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Headphones that show a volume but refuse to have it set (JBL Vibe 200TWS, Y2Reborn #244:
+    /// BlueZ "SetAbsoluteVolume not supported", -95) keep no volume of their own from now on: the
+    /// player's own (software) volume drives them, as for headphones that show none.
+    fn volume_answer(&mut self, address: &str, answer: &Answer) {
+        let Err((_, message)) = answer else {
+            return;
+        };
+        if !refuses_absolute_volume(message) || self.record(address).no_absolute_volume {
+            return;
+        }
+        self.record(address).no_absolute_volume = true;
+        self.dirty = true;
+        self.journal.event(
+            "absolute_volume_refused",
+            serde_json::json!({"address": address, "message": message}),
+        );
     }
 
     fn powered(&mut self, on: bool, answer: Answer) {
@@ -222,9 +241,26 @@ fn label(kind: &Kind) -> &'static str {
         Kind::Pair(_) => "pair",
         Kind::Discovery(_) => "discovery",
         Kind::Select { .. } => "select_codec",
-        Kind::Volume => "volume",
+        Kind::Volume(_) => "volume",
         Kind::Quiet => "quiet",
         Kind::Profile => "a2dp_profile",
         Kind::Remove(_) => "remove",
+    }
+}
+
+/// BlueZ's answer when the headphones do not take an absolute volume: "Internal error Operation
+/// not supported (-95)" (transport.c set_volume, avrcp.c "SetAbsoluteVolume not supported").
+fn refuses_absolute_volume(message: &str) -> bool {
+    message.contains("(-95)") || message.contains("Operation not supported")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_refused_absolute_volume_is_recognised() {
+        assert!(super::refuses_absolute_volume(
+            "Internal error Operation not supported (-95)"
+        ));
+        assert!(!super::refuses_absolute_volume("Timeout was reached"));
     }
 }

@@ -39,6 +39,14 @@ printf '%s\n' 'SEEDRNG_ARGS="--seed-dir=/data/system/entropy"' > "$target/etc/de
 mv "$target/etc/init.d/S01seedrng" "$target/etc/init.d/S03seedrng" 2>/dev/null || :
 install -m 644 "$project/initramfs/production/storage.sh" "$target/usr/lib/y2-storage.sh"
 # Never package host private keys, device calibration, or a universal login key.
+# Older Reborn releases have no Spotify tools. Do not carry a stale executable
+# or bus policy into their images when reusing a Buildroot output.
+rm -f "${target:?}/usr/bin/spotifyd" "$target/usr/bin/reborn-spotify-metadata" \
+    "$target/usr/share/dbus-1/system.d/rs.spotifyd.conf"
+rm -rf "${target:?}/usr/share/licenses/y2-spotify"
+if [ -d "$Y2_ARTIFACT_DIR/spotify-root" ]; then
+    cp -a "$Y2_ARTIFACT_DIR/spotify-root/usr/." "$target/usr/"
+fi
 # Rebuild the private runtime on every userspace build, including resumed builds.
 rm -rf "${target:?}/usr/lib/y2-speech"
 if [ -d "$Y2_ARTIFACT_DIR/voice-root" ]; then

@@ -1,0 +1,59 @@
+From: Y2Linux maintainers
+Subject: [PATCH] Wait for memory instead of ending the USB session
+
+During a long copy to the player the connection sometimes broke and the
+computer lost the drive (Y2Linux #117). The kernel log of each case shows
+the receive thread's read failing with "y2_rx: page allocation failure:
+order:4": FunctionFS copies every read through a kmalloc'd 64 KiB bounce
+buffer, and with hundreds of MB of page cache there was briefly no free
+contiguous 64 KiB block. The reader took -ENOMEM as the end of the
+session, so the platform saw the gadget unbound.
+
+Nothing was queued when the allocation failed, so no data from the
+computer was consumed: read again after 20 ms, for up to 15 s, with the
+same size (a shorter read would end a known-size SendObject).
+
+diff --git a/src/y2_rx.c b/src/y2_rx.c
+--- a/src/y2_rx.c
++++ b/src/y2_rx.c
+@@ -22,9 +22,14 @@
+ static int running, failed, head, tail, count, descriptor = -1, borrowed;
+ static size_t slot_size;
+ 
++/* Up to 15 s of 20 ms waits for one FunctionFS read buffer (see reader()). */
++#define Y2_RX_ENOMEM_WAIT_US 20000
++#define Y2_RX_ENOMEM_RETRIES 750U
++
+ static void *reader(void *unused)
+ {
+     (void)unused;
++    unsigned starved = 0;
+     prctl(PR_SET_NAME, (unsigned long)"y2_rx");
+     for (;;) {
+         pthread_mutex_lock(&lock);
+@@ -36,11 +41,25 @@
+         pthread_mutex_lock(&lock);
+         if (n < 0) {
+             if (errno == EINTR && running) { pthread_mutex_unlock(&lock); continue; }
++            /* FunctionFS bounces each read through kmalloc(slot_size) (64 KiB,
++             * order 4) before it queues the request, so -ENOMEM consumed nothing
++             * from the host. During a long copy the page cache can leave no free
++             * order-4 block for a moment; the failed allocation wakes reclaim
++             * and compaction. Wait and read again instead of ending the session
++             * (Y2Linux #117: the connection was undone mid-copy). Same size:
++             * a shorter read would end a known-size SendObject. */
++            if (errno == ENOMEM && running && starved < Y2_RX_ENOMEM_RETRIES) {
++                starved++;
++                pthread_mutex_unlock(&lock);
++                usleep(Y2_RX_ENOMEM_WAIT_US);
++                continue;
++            }
+             failed = 1;
+             pthread_cond_broadcast(&data);
+             pthread_mutex_unlock(&lock);
+             break;
+         }
++        starved = 0;
+         slot->length = (int)n;
+         head = (head + 1) % SLOTS;
+         count++;

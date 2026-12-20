@@ -27,13 +27,17 @@ SYSTEM_LOG = 'files/data/logs/system.log'
 STALL = re.compile(r'Y2 stall: stream (\d+) ms behind')
 # Time and charge per state (power plan 2026-11, phase 2), this boot.
 ENERGY = 'files/data/system/platform/energy.json'
+# F47: the preloader's UART-over-USB switch (boot on an Apple or nonstandard
+# charger): the PHY byte the kernel inherited, and from the fix on what it undid.
+USB_STATUS = 'files/sys/devices/platform/11200000.usb/status'
+UART_SWITCH = 'files/sys/devices/platform/11200000.usb/uart_switch'
 SETTINGS = {'wifi': 'files/data/network/enabled', 'bluetooth': 'files/data/bluetooth/enabled'}
 MEMBER_LIMIT = 4 * 1024 * 1024
 
 
 def members(path):
     """Name → text of the members a summary reads; missing ones are absent."""
-    wanted = {'report.json', STATUS, STARTUP_LOG, SYSTEM_LOG, ENERGY, *SETTINGS.values()}
+    wanted = {'report.json', STATUS, USB_STATUS, UART_SWITCH, STARTUP_LOG, SYSTEM_LOG, ENERGY, *SETTINGS.values()}
     found = {}
     with tarfile.open(path, 'r:gz') as archive:
         for info in archive:
@@ -113,6 +117,17 @@ def kernel_sleep(text):
     return line
 
 
+def uart_over_usb(usb_status, uart_switch):
+    """A line when the boot started in the preloader's UART-over-USB mode (None otherwise)."""
+    inherited = re.search(r'initial_1121086b=([0-9a-f]+)', usb_status or '')
+    if not inherited or int(inherited.group(1), 16) & 0x5c != 0x5c:
+        return None
+    line = '  boot started in UART-over-USB mode (PHY 0x6b=%s, F47)' % inherited.group(1)
+    if uart_switch:
+        line += ', undone: ' + uart_switch.strip()
+    return line
+
+
 def energy(text):
     """One line from energy.json: hours per state and the gauge's mAh per state (None without one)."""
     record = json_or_empty(text)
@@ -182,6 +197,9 @@ def summarize(path):
     asleep = kernel_sleep(texts.get(STATUS))
     if asleep:
         lines.append(asleep)
+    switched_uart = uart_over_usb(texts.get(USB_STATUS), texts.get(UART_SWITCH))
+    if switched_uart:
+        lines.append(switched_uart)
     spent = energy(texts.get(ENERGY))
     if spent:
         lines.append(spent)

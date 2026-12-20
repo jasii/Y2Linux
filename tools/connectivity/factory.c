@@ -175,6 +175,40 @@ static int nvram_empty(const unsigned char *data)
 	}
 	return 1;
 }
+/* Y2Reborn #286: a new player (2026-12) has data in the backup where every
+ * earlier one was empty. Its format is not decoded yet, so it is not used, and
+ * never written: the radios start on the stock board defaults like every other
+ * player. Log only its shape, never its bytes: runs of nonzero 512-byte
+ * sectors (offset, length) and a run's first four bytes only when they are a
+ * name-like tag ([A-Za-z0-9_]), e.g. a container header. No addresses. */
+static void nvram_layout(const unsigned char *data)
+{
+	unsigned sectors = 0, runs = 0, start = 0, in_run = 0;
+	char line[512]; size_t used = 0;
+	for (unsigned i = 0; i <= NVRAM_BYTES; i += 512) {
+		unsigned any = 0;
+		if (i < NVRAM_BYTES)
+			for (unsigned j = 0; j < 512; j++) any |= data[i + j];
+		if (any) { sectors++; if (!in_run) { in_run = 1; start = i; } continue; }
+		if (!in_run) continue;
+		in_run = 0;
+		if (++runs > 12 || used >= sizeof(line)) continue;
+		char tag[5] = "-";
+		int named = 1;
+		for (unsigned j = 0; j < 4; j++) {
+			unsigned char c = data[start + j];
+			if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) named = 0;
+		}
+		if (named) { memcpy(tag, data + start, 4); tag[4] = 0; }
+		int n = snprintf(line + used, sizeof(line) - used, " %#x+%#x:%s", start, i - start, tag);
+		if (n > 0) used += (size_t)n;
+	}
+	if (used > sizeof(line) - 1) used = sizeof(line) - 1;
+	line[used] = 0;
+	fprintf(stderr, "y2-factory: NVRAM backup not empty and not decoded (Y2Reborn #286): left untouched, "
+		"stock board defaults used; %u of %u sectors, %u runs:%s\n",
+		sectors, NVRAM_BYTES / 512, runs, line);
+}
 /* #62: some players (non-FM, 2026) leave PROTECT_F/S never formatted: every
  * byte zero, no superblock. Stock mounts them with "check" only, never formats
  * them, and its modem then finds no factory files and uses its own defaults.
@@ -296,9 +330,10 @@ int main(int argc, char **argv)
 		if (fd < 0) fail("retained NVRAM unavailable");
 		read_exact(fd, nvram, NVRAM_BYTES, 0); close(fd);
 	}
-	/* A nonempty backup needs its verified AllMap decoder; never silently
-	 * discard unknown factory calibration or overwrite it with defaults. */
-	if (!nvram_empty(nvram)) fail("nonempty/unknown factory backup: records must be mapped first");
+	/* A nonempty backup needs its verified AllMap decoder before it is used;
+	 * until then it stays untouched (read-only here) and is named in the status. */
+	int backup_unknown = !nvram_empty(nvram);
+	if (backup_unknown) nvram_layout(nvram);
 	explicit_bzero(nvram, NVRAM_BYTES); free(nvram);
 	unsigned empty[2] = {0, 0};
 	for (unsigned which = 0; which < 2; which++) {
@@ -326,9 +361,9 @@ int main(int argc, char **argv)
 	/* Publish completion last. Consumers must reject a partial provider run. */
 	/* y2-calibration reads protect_f/protect_s: an empty one seeds no records. */
 	char status[192];
-	int length = snprintf(status, sizeof(status), "version=1\nfactory_backup=empty\nrf_parameters=stock_board_defaults\n"
+	int length = snprintf(status, sizeof(status), "version=1\nfactory_backup=%s\nrf_parameters=stock_board_defaults\n"
 		"identity=persistent_fallback\nprotect_f=%s\nprotect_s=%s\n",
-		empty[0] ? "empty" : "records", empty[1] ? "empty" : "records");
+		backup_unknown ? "unknown_unused" : "empty", empty[0] ? "empty" : "records", empty[1] ? "empty" : "records");
 	if (length <= 0 || (size_t)length >= sizeof(status)) fail("provider status");
 	write_private(output, "ready", status, (size_t)length);
 	explicit_bzero(wifi, sizeof(wifi)); explicit_bzero(bt, sizeof(bt));

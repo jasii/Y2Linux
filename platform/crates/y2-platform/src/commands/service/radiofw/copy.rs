@@ -181,14 +181,20 @@ pub fn state(root: &Root) -> Status {
     }
 }
 
-/// `[st_size, st_mtime_ns]` and whether the copy is still arriving (changed within 5 s).
+/// `[st_size, st_mtime_ns]` and whether the copy is still arriving (changed within the last 5 s).
+/// A time ahead of the player's clock is not "arriving" (#180): a player without radio firmware
+/// has no network time, so its clock can be a day or more behind the computer that dated the copy
+/// (the SD card, or an MTP date). The unchanged size and time between two passes still decide.
 pub(super) fn seen(meta: &fs::Metadata) -> (Seen, bool) {
     let mtime_ns = meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
     let mtime = meta.mtime() as f64 + meta.mtime_nsec() as f64 / 1e9;
-    ((meta.len(), mtime_ns as i64), now - mtime < 5.0)
+    (
+        (meta.len(), mtime_ns as i64),
+        (0.0..5.0).contains(&(now - mtime)),
+    )
 }
 
 fn regular(path: &Path) -> Option<fs::Metadata> {

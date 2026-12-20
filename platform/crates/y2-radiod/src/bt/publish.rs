@@ -76,7 +76,9 @@ impl Controller {
             audio: dev.audio,
             link: self.link(dev),
             auto_connect: self.desired.auto_connect(&dev.address),
-            volume: dev.volume,
+            volume: dev
+                .volume
+                .filter(|_| !record.is_some_and(|r| r.no_absolute_volume)),
             transport: dev.transport.clone(),
             ended: record.and_then(|r| r.ended),
         }
