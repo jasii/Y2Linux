@@ -2,12 +2,15 @@
 import hashlib
 import os
 from pathlib import Path
+from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 import tempfile
 from urllib.request import urlopen
 
+ASSETS = Path(__file__).resolve().with_name("spotifyd")
+PATCHES = ("0001-add-playcontexttrack-dbus-method.patch", "0002-sdk-openssl.patch")
 REV = "c5b94367014856a8c541dea565cbd332e034fb9e"  # spotifyd 0.4.2
 SHA = "d711e441d709e76f93b4ab297782d01dee6aa166e4015746fd5230d61fcaba71"
 TARGET = "armv7-unknown-linux-gnueabihf"
@@ -17,7 +20,7 @@ def supported(reborn):
     return (reborn / "crates/reborn-platform/src/spotify.rs").is_file()
 
 
-def source(cache, work, tools):
+def source(cache, work):
     archive = cache / SHA
     if not archive.exists():
         with urlopen(f"https://codeload.github.com/Spotifyd/spotifyd/tar.gz/{REV}", timeout=90) as response:
@@ -30,9 +33,9 @@ def source(cache, work, tools):
     with tarfile.open(archive) as tar:
         tar.extractall(work, filter="data")
     daemon = work / f"spotifyd-{REV}"
-    for patch in ("0001-add-playcontexttrack-dbus-method.patch", "0002-sdk-openssl.patch"):
+    for patch in PATCHES:
         subprocess.run(["patch", "--batch", "--fuzz=0", "-p1"], cwd=daemon,
-                       input=(tools / patch).read_text(), text=True, check=True)
+                       input=(ASSETS / patch).read_text(), text=True, check=True)
     return daemon
 
 
@@ -42,7 +45,6 @@ def stage(reborn, cache, out, ppd):
         shutil.rmtree(root)
     if not supported(reborn):
         return
-    tools = reborn / "tools/spotify"
     metadata = reborn / "tools/spotify-metadata"
     sdk = out / "buildroot" / ("per-package/reborn/host" if ppd else "host")
     cc = sdk / "bin/arm-linux-gcc"
@@ -68,7 +70,7 @@ def stage(reborn, cache, out, ppd):
     # from Reborn's own offline source replacement and from the platform's.
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         work = Path(tmp)
-        daemon = source(cache, work, tools)
+        daemon = source(cache, work)
         staged = work / "root/usr"
         (staged / "bin").mkdir(parents=True)
         for project, binary, flags in (
@@ -83,7 +85,7 @@ def stage(reborn, cache, out, ppd):
             shutil.copy(target / TARGET / "release" / binary, staged / "bin")
         policy = staged / "share/dbus-1/system.d"
         policy.mkdir(parents=True)
-        shutil.copy(tools / "rs.spotifyd.conf", policy)
+        shutil.copy(ASSETS / "rs.spotifyd.conf", policy)
         licenses = staged / "share/licenses/y2-spotify"
         licenses.mkdir(parents=True)
         shutil.copy(daemon / "LICENSE", licenses / "spotifyd")
