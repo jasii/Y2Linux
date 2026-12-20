@@ -4,7 +4,7 @@ import argparse, hashlib, json, os, re, shutil, subprocess
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-from tools.production import speech
+from tools.production import speech, spotify
 from tools.production.prepare import buildroot_source, environment
 from tools.production.ffmpeg9 import apply as apply_ffmpeg9
 from tools.production.application import (source_version as reborn_source_version,
@@ -230,6 +230,10 @@ def build_userspace(PROJECT,out,source,run,public=False):
     cc=next((str(path) for path in (out/'buildroot/per-package/toolchain-external-bootlin/host/bin/arm-linux-gcc',
                                     out/'buildroot/host/bin/arm-linux-gcc') if path.exists()),'arm-linux-gcc')
     speech.stage(REBORN, PROJECT/'.cache/y2-speech', out, cc)
+    if spotify.supported(REBORN):
+        # The toolchain alone has neither the system bus nor OpenSSL headers.
+        run(br+['-j'+JOBS,'reborn'],'buildroot-reborn.log')
+    spotify.stage(REBORN, PROJECT/'.cache/spotify', out, ppd)
     for name,extra in [('fbtest',[]),('abi-check',['-mcpu=cortex-a7','-mfpu=neon-vfpv4','-mfloat-abi=hard','-marm','-pthread'])]:
         run([cc,'-Os','-Wall','-Wextra','-Werror',*extra,'tools/development/'+name+'.c','-o',str(out/('y2-'+name))],name+'-build.log')
     run([cc,'-Os','-Wall','-Wextra','-Werror','tools/production/usb-status.c','-o',str(out/'y2-usb-status')],'usb-status-build.log')
