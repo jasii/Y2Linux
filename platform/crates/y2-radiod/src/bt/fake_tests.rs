@@ -28,6 +28,7 @@ use y2p_contract::radiod::{Ended, Link, Radio, Request, Service};
 const ADAPTER: &str = "/org/bluez/hci0";
 const DEVICE: &str = "/org/bluez/hci0/dev_12_34_56_78_90_AB";
 const ADDRESS: &str = "12:34:56:78:90:AB";
+const TRANSPORT: &str = "/org/bluez/hci0/dev_12_34_56_78_90_AB/sep1/fd0";
 const PCM: &str = "/org/bluealsa/hci0/dev_12_34_56_78_90_AB/a2dpsrc/sink";
 
 /// How the fake behaves.
@@ -81,6 +82,15 @@ struct Fake {
     pin_answer: Option<Option<String>>,
     /// The owner's name for the adapter (BlueZ's stored Alias); none: main.conf's Name.
     alias: Option<String>,
+    /// A connected headset shows a transport with a Volume (absolute volume)...
+    transport_volume: bool,
+    /// ...and refuses to have it set, as BlueZ answers for a JBL Vibe 200TWS (Y2Reborn #244).
+    refuse_volume: bool,
+    /// Volume writes the fake got.
+    volume_sets: u32,
+    /// RemoveDevice and Pair calls the fake got.
+    removes: u32,
+    pairs: u32,
 }
 
 /// main.conf's `Name`.
@@ -129,6 +139,16 @@ fn bluez_objects(fake: &Fake) -> Objects {
         DbusPath::from(DEVICE),
         HashMap::from([("org.bluez.Device1".to_string(), device)]),
     );
+    if fake.connected && fake.transport_volume {
+        let mut transport = PropMap::new();
+        transport.insert("Device".into(), variant(DbusPath::from(DEVICE)));
+        transport.insert("Volume".into(), variant(127u16));
+        transport.insert("State".into(), variant("idle".to_string()));
+        objects.insert(
+            DbusPath::from(TRANSPORT),
+            HashMap::from([("org.bluez.MediaTransport1".to_string(), transport)]),
+        );
+    }
     objects
 }
 
@@ -217,6 +237,16 @@ fn answer(fake: &Mutex<Fake>, message: &Message, connection: &Connection) -> Mes
                 "Discoverable" => fake.discoverable = on,
                 "Pairable" => fake.pairable = on,
                 "Trusted" => fake.trusted = on,
+                "Volume" => {
+                    fake.volume_sets += 1;
+                    if fake.refuse_volume {
+                        return message.error(
+                            &"org.bluez.Error.Failed".into(),
+                            &std::ffi::CString::new("Internal error Operation not supported (-95)")
+                                .expect("message"),
+                        );
+                    }
+                }
                 "Alias" => {
                     // BlueZ: an empty Alias goes back to the system name.
                     let alias = value.0.as_str().unwrap_or_default().to_owned();
@@ -256,6 +286,26 @@ fn answer(fake: &Mutex<Fake>, message: &Message, connection: &Connection) -> Mes
             }
             let _ = connection.send(changed(DEVICE, "org.bluez.Device1"));
             message.method_return()
+        }
+        "RemoveDevice" => {
+            // The device shows up again unpaired (as when a scan finds it after the removal).
+            fake.removes += 1;
+            fake.stranger = true;
+            fake.paired = false;
+            fake.trusted = false;
+            fake.connected = false;
+            let _ = connection.send(changed(DEVICE, "org.bluez.Device1"));
+            message.method_return()
+        }
+        "Pair" => {
+            fake.pairs += 1;
+            if fake.stranger {
+                fake.paired = true;
+                let _ = connection.send(changed(DEVICE, "org.bluez.Device1"));
+                message.method_return()
+            } else {
+                message.error(&"org.bluez.Error.AlreadyExists".into(), c"Already Exists")
+            }
         }
         "Disconnect" => {
             fake.connected = false;
@@ -911,6 +961,59 @@ fn quick_drops_park_the_headset() {
         .expect("the owner's tap connects again");
 }
 
+/// Headphones that show a volume but refuse to have it set lose it: the player's own volume
+/// drives them (Y2Reborn #244, JBL Vibe 200TWS).
+fn a_refused_absolute_volume_falls_back_to_the_players() {
+    let fake = Fake {
+        transport_volume: true,
+        refuse_volume: true,
+        ..Fake::default()
+    };
+    let Some(h) = Harness::start("volume", fake) else {
+        return;
+    };
+    h.until(LONG, |s| {
+        s.devices.iter().any(|d| d.connected && d.volume.is_some())
+    })
+    .expect("connected with a volume");
+    let volume = Request::Volume {
+        address: ADDRESS.into(),
+        volume: 64,
+    };
+    let answer = h.ask(volume.clone());
+    assert!(answer.contains("\"ok\":true"), "{answer}");
+    h.until(Duration::from_secs(5), |s| {
+        s.devices.iter().any(|d| d.connected && d.volume.is_none())
+    })
+    .expect("the refused volume is no longer published");
+    let answer = h.ask(volume);
+    assert!(answer.contains("no_absolute_volume"), "{answer}");
+    assert_eq!(
+        h.fake().volume_sets,
+        1,
+        "no second write to refusing headphones"
+    );
+}
+
+/// Pair on headphones that are still paired (they lost their half: every link fails its security
+/// check) removes the old pairing first and pairs them fresh, then connects (Y2Reborn #292).
+fn pair_on_paired_headphones_pairs_them_again() {
+    let Some(h) = Harness::start("repair", Fake::default()) else {
+        return;
+    };
+    h.until(LONG, |s| s.devices.iter().any(|d| d.connected))
+        .expect("connected");
+    let answer = h.ask(Request::Pair {
+        address: ADDRESS.into(),
+    });
+    assert!(answer.contains("\"ok\":true"), "{answer}");
+    let fake = fake_until(&h, LONG, |f| f.removes == 1 && f.pairs == 1 && f.trusted)
+        .expect("old pairing removed, paired and trusted again");
+    assert!(fake.paired, "paired fresh");
+    h.link(LONG, Link::Ready)
+        .expect("connected after pairing again");
+}
+
 /// The fake's state once `wanted` holds, within `within`.
 fn fake_until(h: &Harness, within: Duration, wanted: impl Fn(&Fake) -> bool) -> Option<Fake> {
     let end = Instant::now() + within;
@@ -1069,6 +1172,8 @@ fn field_failures_against_a_fake_bluez() {
     missing_stream_asks_a2dp_then_restarts_bluealsa();
     codec_reload_reconnects_cleanly();
     quick_drops_park_the_headset();
+    a_refused_absolute_volume_falls_back_to_the_players();
+    pair_on_paired_headphones_pairs_them_again();
     a_car_pairs_from_its_side();
     a_car_asks_for_a_pin();
     the_owner_renames_the_player();

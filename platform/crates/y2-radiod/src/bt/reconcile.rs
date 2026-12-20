@@ -241,6 +241,7 @@ impl Controller {
             return;
         }
         self.reconcile_discovery();
+        self.repair_found(now);
         self.adopt_welcomed();
         self.reconcile_target(now);
         let ready: Vec<String> = self

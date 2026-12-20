@@ -263,6 +263,28 @@ mod tests {
         assert_eq!(run(&fixture.root, "scan", None).unwrap().code, 1);
     }
 
+    #[test]
+    fn a_copy_dated_ahead_of_the_player_clock_is_taken_on_the_second_pass() {
+        // #180: no firmware, so no network time; the clock is the build date, the copy a day later.
+        let fixture = Fixture::new();
+        let image = format!("{INBOX}/{SOURCE}");
+        fixture.put(&image, "not a system image");
+        let file = fs::File::options()
+            .write(true)
+            .open(fixture.path(&image))
+            .unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(33 * 3600))
+            .unwrap();
+        assert!(!seen(&file.metadata().unwrap()).1);
+        // First pass records the copy, second pass judges it (here: refused, so it was read).
+        fixture.put_json(STATE, &json!({}));
+        let first = run(&fixture.root, "scan", None).unwrap();
+        assert_eq!(first.code, 0, "{}", first.stdout);
+        assert_eq!(fixture.json(STATE)["state"], json!("Missing"));
+        assert_eq!(run(&fixture.root, "scan", None).unwrap().code, 1);
+        assert_eq!(fixture.json(STATE)["state"], json!("Failed"));
+    }
+
     fn patch(sequence: u8) -> Vec<u8> {
         let mut data = vec![7u8; 64];
         data[18..20].copy_from_slice(b"PS");

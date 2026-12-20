@@ -566,6 +566,19 @@ int main(void) {
             ready = (t / 'run1/ready').read_text()
             self.assertIn('\nprotect_f=empty\nprotect_s=empty\n', ready)
             self.assertFalse((t / 'run1/ST33A004').exists())
+            self.assertIn('factory_backup=empty\n', ready)
+            # Y2Reborn #286: a filled backup is not used, not written, and only its shape is logged.
+            nvram = bytearray(0x500000)
+            nvram[0x1000:0x1004] = b'BinR'; nvram[0x1004:0x1600] = b'\x07' * 0x5fc
+            nvram[0x20000:0x20006] = bytes.fromhex('00a1b2c3d4e5')
+            (t / 'img/NVRAM.bin').write_bytes(nvram)
+            result = run('run3')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('factory_backup=unknown_unused\n', (t / 'run3/ready').read_text())
+            self.assertIn('4 of 10240 sectors, 2 runs: 0x1000+0x600:BinR 0x20000+0x200:-', result.stderr)
+            self.assertNotIn('a1b2c3', result.stderr.lower())
+            self.assertEqual((t / 'img/NVRAM.bin').read_bytes(), bytes(nvram))
+            (t / 'img/NVRAM.bin').write_bytes(bytes(0x500000))
             with open(t / 'img/PROTECT_S.bin', 'r+b') as f:
                 f.seek(5000); f.write(b'X')
             result = run('run2')

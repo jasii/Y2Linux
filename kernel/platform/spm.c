@@ -635,6 +635,7 @@ static unsigned golden_entry[Y2_GOLDEN_ROWS], golden_captures;
 static void __iomem *uart0_regs, *uart0_rx_mode;
 static unsigned uart_busy_refusals, uart_busy_recoveries, uart_busy_pdn, uart_busy_rx_mode;
 static unsigned uart_busy_lcr, uart_busy_ier, uart_busy_lsr, uart_busy_dma, uart_busy_sleep;
+static unsigned uart_busy_usb_select; /* UART0 + 0x90: the preloader UART-over-USB switch */
 static bool y2_spm_uart_busy(void); /* defined after y2_spm_enter: it writes */
 static unsigned y2_golden_read(unsigned row)
 {
@@ -769,9 +770,9 @@ unlock:
 	if (restore_start) resume_restore_ns = ktime_get_mono_fast_ns() - restore_start;
 	raw_spin_unlock_irqrestore(&spm_lock, flags);
 	if (uart_busy)
-		pr_warn("Y2SPM: UART busy (no clock-off ACK) peri_pdn=%#x rx_mode=%#x lcr=%#x ier=%#x lsr=%#x dma=%#x sleep_en=%#x retry=%d refusals=%u recoveries=%u\n",
+		pr_warn("Y2SPM: UART busy (no clock-off ACK) peri_pdn=%#x rx_mode=%#x lcr=%#x ier=%#x lsr=%#x dma=%#x sleep_en=%#x usb_select=%#x retry=%d refusals=%u recoveries=%u\n",
 			uart_busy_pdn, uart_busy_rx_mode, uart_busy_lcr, uart_busy_ier, uart_busy_lsr,
-			uart_busy_dma, uart_busy_sleep, ret, uart_busy_refusals, uart_busy_recoveries);
+			uart_busy_dma, uart_busy_sleep, uart_busy_usb_select, ret, uart_busy_refusals, uart_busy_recoveries);
 	pr_info("Y2SPM: suspend result=%d resumes=%u wake=%#x ticks32k=%u event=%#x debug=%#x r13=%#x\n",
 		ret, resumes, last_wake, last_ticks, last_event, last_debug, last_r13);
 	return ret;
@@ -788,6 +789,7 @@ static bool y2_spm_uart_busy(void)
 	uart_busy_pdn = status ? ~0U : pdn;
 	uart_busy_rx_mode = uart0_rx_mode ? (readl(uart0_rx_mode) >> 9) & 7 : ~0U;
 	uart_busy_lcr = uart_busy_ier = uart_busy_lsr = uart_busy_dma = uart_busy_sleep = ~0U;
+	uart_busy_usb_select = ~0U;
 	if (status || (pdn & BIT(16)) || !uart0_regs) return true; /* never read it unclocked */
 	uart_busy_lcr = readl(uart0_regs + 0x0c);
 	if (!(uart_busy_lcr & 0x80)) { /* the divisor bank aliases IER and LSR */
@@ -796,6 +798,7 @@ static bool y2_spm_uart_busy(void)
 	}
 	uart_busy_dma = readl(uart0_regs + 0x4c);
 	uart_busy_sleep = readl(uart0_regs + Y2_UART_SLEEP_EN);
+	uart_busy_usb_select = readl(uart0_regs + 0x90);
 	/* The one part of the ACK Linux owns (8250_mtk sets it at probe and
 	 * resume); set it again before the single retry. */
 	if (uart_busy_sleep != 1) {
@@ -1020,9 +1023,9 @@ static ssize_t state_show(struct device *dev, struct device_attribute *attr, cha
 		spm_broken, entries, resumes, aborts, last_result, last_wake, last_ticks,
 		last_event, last_debug, last_r13, spm_read(spm_base, 0x60c), spm_read(spm_base, 0x610));
 	ret += sysfs_emit_at(buf, ret, "suspend_restore_failures=%u\n", suspend_restore_failures);
-	ret += sysfs_emit_at(buf, ret, "suspend_uart_busy=%u suspend_uart_recoveries=%u uart_busy_peri_pdn=%#x uart_busy_rx_mode=%#x uart_busy_lcr=%#x uart_busy_ier=%#x uart_busy_lsr=%#x uart_busy_dma=%#x uart_busy_sleep_en=%#x\n",
+	ret += sysfs_emit_at(buf, ret, "suspend_uart_busy=%u suspend_uart_recoveries=%u uart_busy_peri_pdn=%#x uart_busy_rx_mode=%#x uart_busy_lcr=%#x uart_busy_ier=%#x uart_busy_lsr=%#x uart_busy_dma=%#x uart_busy_sleep_en=%#x uart_busy_usb_select=%#x\n",
 		uart_busy_refusals, uart_busy_recoveries, uart_busy_pdn, uart_busy_rx_mode, uart_busy_lcr,
-		uart_busy_ier, uart_busy_lsr, uart_busy_dma, uart_busy_sleep);
+		uart_busy_ier, uart_busy_lsr, uart_busy_dma, uart_busy_sleep, uart_busy_usb_select);
 	ret += sysfs_emit_at(buf, ret, "dcm=%u dcm_result=%d golden_apply=%#x golden_entries=%u golden_pll_offs=%#x\n",
 		dcm, dcm_result, READ_ONCE(golden_apply), golden_entries, golden_pll_offs);
 	ret += sysfs_emit_at(buf, ret, "md1_gate=%u md1_result=%d md1_sta=%#x md1_regates=%u\n",
@@ -1261,7 +1264,7 @@ static int y2_spm_probe(struct platform_device *pdev)
 	if (IS_ERR(spm_cache)) return PTR_ERR(spm_cache);
 	/* F47 diagnostics only; owned by 8250_mtk and pinctrl, read here (plus
 	 * UART0's sleep enable before a retry). Missing maps skip the dump. */
-	uart0_regs = devm_ioremap(&pdev->dev, 0x11002000, 0x80);
+	uart0_regs = devm_ioremap(&pdev->dev, 0x11002000, 0x94);
 	uart0_rx_mode = devm_ioremap(&pdev->dev, 0x10005750, 4); /* GPIO_MODE21: pins 105-109 */
 	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
 	if (ret) return ret;

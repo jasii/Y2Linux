@@ -26,7 +26,7 @@ class UartBusy(unittest.TestCase):
 #define R13_UART_CLK_OFF_ACK (1U << 20)
 #define Y2_SPM_SECONDARY_CPU_MASK 0x00000e00U
 #define Y2_UART_SLEEP_EN 0x48U
-static unsigned spm_regs[4], pdn, uart[0x80 / 4], gpio_mode, reads;
+static unsigned spm_regs[4], pdn, uart[0x94 / 4], gpio_mode, reads;
 static int pdn_status;
 static void *spm_base = spm_regs;
 static void __iomem *uart0_regs = uart, *uart0_rx_mode = &gpio_mode;
@@ -36,6 +36,7 @@ static unsigned readl(const void *a) { reads++; return *(const unsigned *)a; }
 static void writel(unsigned v, void *a) { *(unsigned *)a = v; }
 static unsigned uart_busy_refusals, uart_busy_recoveries, uart_busy_pdn, uart_busy_rx_mode;
 static unsigned uart_busy_lcr, uart_busy_ier, uart_busy_lsr, uart_busy_dma, uart_busy_sleep;
+static unsigned uart_busy_usb_select;
 ''' + function(SPM, 'y2_spm_uart_busy') + r'''
 int main(void) {
  (void)uart_busy_recoveries;
@@ -47,13 +48,14 @@ int main(void) {
  spm_regs[SPM_PWR_STATUS] = 0;
  pdn = 0x02feffff; gpio_mode = 1U << 9;                     /* UART0 clocked, RX pad = URXD1 */
  uart[0x0c / 4] = 0x03; uart[0x04 / 4] = 0; uart[0x14 / 4] = 0x61; uart[0x4c / 4] = 0; uart[0x48 / 4] = 0;
- assert(y2_spm_uart_busy() && uart_busy_refusals == 1);
+ uart[0x90 / 4] = 1;                                        /* #179: preloader UART-over-USB select */
+ assert(y2_spm_uart_busy() && uart_busy_refusals == 1 && uart_busy_usb_select == 1);
  assert(uart_busy_pdn == 0x02feffff && uart_busy_rx_mode == 1 && uart_busy_lcr == 3 && uart_busy_lsr == 0x61);
  assert(uart_busy_sleep == 0 && uart[0x48 / 4] == 1);       /* sleep enable set again for the retry */
  uart[0x0c / 4] = 0x83;                                     /* divisor bank: IER/LSR alias, not read */
  assert(y2_spm_uart_busy() && uart_busy_ier == ~0U && uart_busy_lsr == ~0U && uart_busy_sleep == 1);
  pdn |= BIT(16); reads = 0; uart[0x48 / 4] = 0;             /* UART0 gated: never read unclocked */
- assert(y2_spm_uart_busy() && reads == 1 && uart_busy_lcr == ~0U && uart[0x48 / 4] == 0);
+ assert(y2_spm_uart_busy() && reads == 1 && uart_busy_lcr == ~0U && uart_busy_usb_select == ~0U && uart[0x48 / 4] == 0);
  pdn_status = -6; pdn = 0;                                  /* PERI unmapped: same */
  assert(y2_spm_uart_busy() && uart_busy_pdn == ~0U && uart_busy_lcr == ~0U);
  assert(uart_busy_refusals == 4);

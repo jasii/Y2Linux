@@ -128,6 +128,8 @@ struct Record {
     cancels: u32,
     /// Links in a row that dropped right after coming up (`links::QUICK_DROPS` park the headset).
     quick_drops: u32,
+    /// The headphones refused an absolute volume: their volume is not published (Y2Reborn #244).
+    no_absolute_volume: bool,
 }
 
 struct Power {
@@ -177,6 +179,9 @@ pub struct Controller {
     asleep_alone: Option<bool>,
     power: Power,
     discovery: Option<Discovery>,
+    /// Pair asked for headphones still paired: their old pairing was removed, and they are paired
+    /// again once they show up unpaired, by this deadline (Y2Reborn #292).
+    repair: Option<(String, Instant)>,
     scan: Scan,
     pairing: agent::Agent,
     codec: settle::Codecs,
@@ -228,6 +233,7 @@ impl Controller {
                 cycle: None,
             },
             discovery: None,
+            repair: None,
             scan: Scan::Idle,
             pairing: agent::Agent::default(),
             codec: settle::Codecs::default(),
