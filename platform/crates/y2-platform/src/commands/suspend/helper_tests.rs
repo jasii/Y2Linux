@@ -1524,7 +1524,8 @@ fn early_screen_restore_is_reused_and_a_failed_one_retried() {
         ack.clone(),
         Some(crate::commands::suspend::receipt::SleepAck {
             sleep_ready: Some(true),
-            screen_off: Some(false)
+            screen_off: Some(false),
+            standby_hours: None
         })
     );
     drop(reborn);
@@ -1712,4 +1713,61 @@ fn a_maintenance_return_waits_for_the_safety_sample_at_most_2_s() {
     });
     assert_eq!(p.run_sleep(), 0);
     assert!((waited.get() - 2.0).abs() < 1e-9, "{}", waited.get());
+}
+
+#[test]
+fn standby_requires_opt_in_and_the_entire_interval() {
+    for h in [2, 4, 8, 24] {
+        let limit = u64::from(h) * 3_600_000_000_000;
+        assert!(!super::standby_due(Some(h), limit - 1));
+        assert!(super::standby_due(Some(h), limit));
+    }
+    for invalid in [None, Some(0), Some(1), Some(255)] {
+        assert!(!super::standby_due(invalid, u64::MAX));
+    }
+}
+
+#[test]
+fn standby_requests_orderly_poweroff_only_after_unattended_timer_resume() {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    for (timer, cable) in [(true, false), (false, false), (true, true)] {
+        let p = Player::new();
+        let listener = UnixListener::bind(p.fixture.path("/run/y2/power.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let tree = p.tree.clone();
+        let clock = p.clock.clone();
+        p.reborn.handle(Box::new(move |op, dark| {
+            if op == "sleep_prepare" {
+                return answer(json!({"sleep_ready":true,"screen_off":true,"standby_hours":2}));
+            }
+            if cable {
+                tree.write("/sys/class/power_supply/y2-usb-presence/online", "1");
+            }
+            ready(op, dark)
+        }));
+        let tree = p.tree.clone();
+        let mut entered = false;
+        p.enter(move || {
+            assert!(!entered);
+            entered = true;
+            clock.suspend(7_200_000_000_000);
+            tree.returned(timer, false);
+            Ok(())
+        });
+        assert_eq!(p.run_sleep(), 0);
+        let request = listener.accept();
+        if timer && !cable {
+            // No daemon reply: the helper leaves the normal restore intact.
+            let (mut client, _) = request.unwrap();
+            let mut data = String::new();
+            client.read_to_string(&mut data).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&data).unwrap(),
+                json!({"action":"poweroff","reason":"service"})
+            );
+        } else {
+            assert!(request.is_err());
+        }
+    }
 }

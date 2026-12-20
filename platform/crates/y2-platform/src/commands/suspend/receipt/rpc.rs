@@ -178,6 +178,9 @@ pub struct SleepAck {
     pub sleep_ready: Option<bool>,
     #[serde(deserialize_with = "lenient::or_none")]
     pub screen_off: Option<bool>,
+    /// Only accepted on this sleep's successful prepare response.
+    #[serde(deserialize_with = "lenient::or_none")]
+    pub standby_hours: Option<u8>,
 }
 
 impl SleepAck {

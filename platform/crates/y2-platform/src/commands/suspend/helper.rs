@@ -166,7 +166,30 @@ fn execute(root: &Root, fd: i32, pm: &mut dyn Pm) -> Result<i64, E> {
         return Err(error);
     }
     check()?;
+    if run.result == 0
+        && run
+            .shutdown_irqs
+            .as_ref()
+            .is_some_and(|irqs| unattended(root, irqs))
+    {
+        // No emergency fallback. Leave the restored player usable on refusal.
+        if crate::commands::power::client::shutdown(root, "poweroff", "service").is_err() {
+            progress(root, "standby_shutdown_refused");
+        }
+    }
     Ok(run.result)
+}
+
+fn standby_due(hours: Option<u8>, elapsed_ns: u64) -> bool {
+    matches!(hours, Some(h @ (2 | 4 | 8 | 24)) if elapsed_ns >= u64::from(h) * 3_600_000_000_000)
+}
+
+fn unattended(root: &Root, before: &receipt::WakeIrqs) -> bool {
+    root.read("/sys/class/power_supply/y2-usb-presence/online")
+        .as_deref()
+        == Some("0")
+        && root.read("/sys/class/power_supply/BAT0/status").as_deref() == Some("Discharging")
+        && woken(root, before).is_ok()
 }
 
 #[derive(Default)]
@@ -179,6 +202,7 @@ struct Run {
     attempted: bool,
     restored_kernel: bool,
     refusal: Option<String>,
+    shutdown_irqs: Option<receipt::WakeIrqs>,
 }
 
 impl Run {
@@ -193,7 +217,7 @@ impl Run {
         guard_record(root, true, false)?;
         self.pending = true;
         marker(root, pm, "HELPER_REQUEST")?;
-        request::acknowledge_prepare(root).map_err(preparation_refused)?;
+        let ack = request::acknowledge_prepare(root).map_err(preparation_refused)?;
         // Reborn has quiesced: from here on the restore always runs.
         self.prepared = true;
         request::record_prepared(root).map_err(preparation_refused)?;
@@ -224,6 +248,7 @@ impl Run {
         }
         let mut stale_counts = 0;
         let mut maintenance_wakes = 0;
+        let start = root.clock().boottime_ns();
         loop {
             check()?;
             // Reading can block until an event finishes. The write rejects any intervening
@@ -285,6 +310,16 @@ impl Run {
             record(root, Stage::new("maintenance_wake", Some(0)))?;
             maintenance_wakes += 1;
             backoff::await_safety_tick(root, pm)?;
+            // Only a proven maintenance wake can expire the timer. Never wake
+            // early just for this. Restore normally before asking the coordinator.
+            if standby_due(
+                ack.standby_hours,
+                root.clock().boottime_ns().saturating_sub(start),
+            ) && unattended(root, &previous_irqs)
+            {
+                self.shutdown_irqs = Some(previous_irqs);
+                break;
+            }
             // The safety tick may publish a normal BAT0 notification. Begin a new handshake after
             // that pause; reusing the pre-tick count would reject an otherwise safe next cycle.
             // Preserve previous_irqs so Power/RTC during the pause still cancel entry, and the
