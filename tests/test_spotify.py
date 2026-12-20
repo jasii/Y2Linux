@@ -54,6 +54,10 @@ class SpotifyStage(unittest.TestCase):
                     patch.object(spotify.subprocess, "check_output", return_value="/sdk"), \
                     patch.object(spotify.subprocess, "run") as run:
                 spotify.stage(out, out / "cache", out, True)
+            for build in run.call_args_list[1::2]:
+                env = build.kwargs["env"]
+                self.assertEqual(env["BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf"],
+                                 "--sysroot=/sdk -isystem /sdk/usr/include")
             commands = [call.args[0][1:] for call in run.call_args_list]
             self.assertEqual([cmd[0] for cmd in commands], ["fetch", "build"] * 2)
             for fetch, build in zip(commands[::2], commands[1::2]):

@@ -63,6 +63,9 @@ def stage(reborn, cache, out, ppd):
                CFLAGS_armv7_unknown_linux_gnueabihf=(
                    "-Wno-error=discarded-qualifiers -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"),
                CARGO_TARGET_DIR=str(target), CARGO_PROFILE_RELEASE_STRIP="symbols",
+               # aws-lc runs libclang separately from the Buildroot GCC wrapper.
+               BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf=(
+                   f"--sysroot={sysroot} -isystem {sysroot}/usr/include"),
                PKG_CONFIG_ALLOW_CROSS="1", PKG_CONFIG_SYSROOT_DIR=sysroot,
                PKG_CONFIG_LIBDIR=f"{sysroot}/usr/lib/pkgconfig:{sysroot}/usr/share/pkgconfig",
                PKG_CONFIG_PATH="", RUSTUP_TOOLCHAIN=toolchain(reborn))
