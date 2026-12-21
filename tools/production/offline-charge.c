@@ -194,12 +194,93 @@ static void lit_ring(unsigned twelfths)
             rectangle(x, y, 1, 1, rgb);
         }
 }
+#include "../update/font-ter16x32.h"
+
+/* Rescue cannot mount the system profile. test_offline_charging checks this
+ * compact copy against battery-profile.json (mV, percent, milliohms). */
+static const struct { int mv, percent, resistance; } curve[] = {
+    {3400,0,326}, {3431,1,306}, {3447,2,286}, {3457,3,267}, {3464,4,249},
+    {3471,5,235}, {3477,6,226}, {3485,7,220}, {3495,8,219}, {3505,9,217},
+    {3514,10,214}, {3522,11,210}, {3531,12,207}, {3541,13,208}, {3557,15,206},
+    {3563,16,203}, {3570,17,201}, {3576,18,201}, {3583,19,199}, {3590,20,199},
+    {3597,21,201}, {3603,22,201}, {3610,23,200}, {3616,24,202}, {3622,25,203},
+    {3627,26,204}, {3632,27,204}, {3637,28,204}, {3642,29,204}, {3652,31,202},
+    {3657,32,202}, {3662,33,201}, {3668,34,201}, {3674,35,200}, {3681,36,199},
+    {3688,37,198}, {3695,38,197}, {3703,39,196}, {3711,40,196}, {3720,41,195},
+    {3729,42,196}, {3738,43,196}, {3747,44,198}, {3762,46,204}, {3768,47,207},
+    {3772,48,208}, {3776,49,210}, {3779,50,211}, {3782,51,213}, {3786,52,216},
+    {3792,53,222}, {3799,54,231}, {3806,55,239}, {3810,56,244}, {3813,57,245},
+    {3815,58,244}, {3817,59,240}, {3820,60,236}, {3828,62,232}, {3832,63,229},
+    {3837,64,227}, {3842,65,225}, {3847,66,224}, {3853,67,222}, {3859,68,220},
+    {3865,69,218}, {3871,70,218}, {3877,71,215}, {3884,72,213}, {3891,73,212},
+    {3898,74,210}, {3905,75,209}, {3912,76,208}, {3927,78,205}, {3935,79,203},
+    {3943,80,201}, {3951,81,201}, {3959,82,201}, {3967,83,201}, {3974,84,201},
+    {3981,85,200}, {3989,86,196}, {3998,87,194}, {4009,88,193}, {4020,89,192},
+    {4032,90,191}, {4045,91,192}, {4069,93,197}, {4079,94,196}, {4090,95,194},
+    {4103,96,194}, {4118,97,196}, {4134,98,197}, {4153,99,198}, {4175,100,198},
+};
+
+static int interpolate(int uv, bool resistance)
+{
+    unsigned i = 1;
+    while (i + 1 < sizeof(curve) / sizeof(curve[0]) && uv > curve[i].mv * 1000) i++;
+    int lo = curve[i-1].mv * 1000, hi = curve[i].mv * 1000;
+    int a = resistance ? curve[i-1].resistance : curve[i-1].percent;
+    int b = resistance ? curve[i].resistance : curve[i].percent;
+    if (uv <= lo) return a;
+    if (uv >= hi) return b;
+    return (a * (hi - uv) + b * (uv - lo) + (hi - lo) / 2) / (hi - lo);
+}
+
+/* Like the platform gauge, correct for the voltage rise under charge.
+ * Without saved calibration or history this remains an estimate. */
+static int charge_percent(const char *status, int uv, const char *state)
+{
+    if (uv < 2500000 || uv > 4400000) return -1;
+    if (!strcmp(status, "Full\n")) return uv >= 4000000 ? 100 : -1;
+    if (!strcmp(status, "Charging\n")) {
+        const char key[] = "sense_current_est_ua=";
+        const char *field = strstr(state, key);
+        int drop = 75000;
+        if (field) {
+            const char *start = field + sizeof(key) - 1;
+            char *end;
+            long ua = strtol(start, &end, 10);
+            if (end != start && (!*end || *end == ' ' || *end == '\n') &&
+                ua >= 0 && ua <= 1200000)
+                drop = ua * interpolate(uv, true) / 1000;
+        }
+        uv -= drop > 300000 ? 300000 : drop;
+    } else if (strcmp(status, "Not charging\n")) return -1;
+    int percent = interpolate(uv, false);
+    return percent > 99 ? 99 : percent;
+}
+
+static int displayed_percent = -1;
+
+static void draw_percent(int percent)
+{
+    char text[16];
+    if (percent < 0 || percent > 100) return;
+    snprintf(text, sizeof(text), "%d%%", percent);
+    unsigned left = (480 - strlen(text) * FONT_W) / 2;
+    rectangle(198, 94, 84, 60, CHG_BG);
+    for (unsigned i = 0; text[i]; i++) {
+        const unsigned char *glyph = font_ter16x32 + (text[i] - FONT_FIRST) * 64;
+        for (unsigned y = 0; y < FONT_H; y++)
+            for (unsigned x = 0; x < FONT_W; x++)
+                if (glyph[y * 2 + x / 8] & (128 >> (x % 8)))
+                    rectangle(left + i * FONT_W + x, 108 + y, 1, 1, 0xffffff);
+    }
+}
+
 static void draw(const char *status, bool held, bool boot_ready, uint64_t now)
 {
     bool charging = !strcmp(status, "Charging\n");
     bool full = !strcmp(status, "Full\n");
     rectangle(0, 0, 480, 360, CHG_BG);
     blit(&chg_images[CHG_BASE]);
+    if (displayed_percent >= 0) draw_percent(displayed_percent);
     /* Sweeping activity, never a claimed state of charge. */
     lit_ring(full ? 12 : charging ? 1 + (unsigned)(now / 500) % 12 : 0);
     blit(&chg_images[CHG_TITLE(full ? 1 : charging ? 0 : 2)]);
@@ -286,7 +367,7 @@ int main(void)
     char metadata[160], status[64] = "Unknown\n";
     int valid, mode, reason, offline, online = -1, uv = 0, present = 0, light = 0;
     int input = -1, good_voltage = 0;
-    bool cpu_policy_applied = false;
+    bool cpu_policy_applied = false, refresh_level = true;
     struct power_interaction power = {0};
     uint64_t next_sample = 0, next_frame = 0;
     logfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
@@ -314,7 +395,7 @@ int main(void)
     for (;;) {
         uint64_t now = milliseconds();
         if (now >= next_sample) {
-            int source, voltage, battery_present;
+            int source, voltage = 0, battery_present = 0;
             if (!read_number(SOURCE, &source)) {
                 online = source;
                 if (!online) power_off();
@@ -324,6 +405,8 @@ int main(void)
                 good_voltage = good_voltage < 3 ? good_voltage + 1 : 3;
             else good_voltage = 0;
             if (read_text(BAT "status", status, sizeof(status))) strcpy(status, "Unknown\n");
+            uv = battery_present == 1 ? voltage : 0;
+            refresh_level = true;
             if (fb < 0 && !display_open()) {
                 /* A late panel probe still gets a full initial display period. */
                 power.show_until = now + SCREEN_MS;
@@ -345,6 +428,13 @@ int main(void)
         bool held = power.pressed && now - power.down >= HOLD_MS;
         if (pixels && (now < power.show_until || power.pressed)) {
             if (!lit || now >= next_frame) {
+                if (refresh_level) {
+                    char state[2048] = "";
+                    if (!strcmp(status, "Charging\n"))
+                        read_text(BAT "charging_state", state, sizeof(state));
+                    displayed_percent = charge_percent(status, uv, state);
+                    refresh_level = false;
+                }
                 draw(status, held, good_voltage >= 3, now);
                 next_frame = now + 500;
             }

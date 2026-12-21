@@ -1,6 +1,8 @@
 """Real rescue UI input and framebuffer code; no hardware or kernel writes."""
 from pathlib import Path
 import unittest
+import json
+import re
 from test_power import run_c
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -35,7 +37,7 @@ int main(void){
 }
 ''')
 
-    def test_framebuffer_bounds_and_no_percentage(self):
+    def test_framebuffer_bounds_and_percentage(self):
         run_c('#define main unused_rescue_main\n#include "'+str(ROOT/'tools/production/offline-charge.c')+'"\n#undef main\n'+r'''
 #include <assert.h>
 int main(void){
@@ -43,6 +45,26 @@ int main(void){
  pixels=memory+8;fix.line_length=480*4;fix.smem_len=480*360*4;
  var.xres=480;var.yres=360;var.bits_per_pixel=32;
  var.red=(struct fb_bitfield){16,8,0};var.green=(struct fb_bitfield){8,8,0};var.blue=(struct fb_bitfield){0,8,0};
+ assert(charge_percent("Charging\n",3854000,"")==50);
+ assert(charge_percent("Charging\n",3779000,"sense_current_est_ua=0 ")==50);
+ assert(charge_percent("Charging\n",3854000,"sense_current_est_ua=1000000 ")<50);
+ assert(charge_percent("Charging\n",4200000,"sense_current_est_ua=0 ")==99);
+ assert(charge_percent("Full\n",4110000,"")==100);
+ assert(charge_percent("Full\n",3500000,"")==-1);
+ assert(charge_percent("Charging\n",0,"")==-1);
+ assert(charge_percent("Unknown\n",3800000,"")==-1);
+ assert(charge_percent("Not charging\n",3200000,"")==0);
+ for(int n=0;n<=100;n++){
+  displayed_percent=n;
+  draw(n==100?"Full\n":"Charging\n",false,true,0);
+  unsigned white=0;
+  for(unsigned y=108;y<140;y++)for(unsigned x=208;x<272;x++){
+   unsigned char *px=pixels+4*(480*y+x);
+   white+=px[0]==255 && px[1]==255 && px[2]==255;
+  }
+  assert(white>50);
+ }
+ displayed_percent=-1;
  for(unsigned frame=0;frame<6;frame++)draw("Charging\n",false,false,frame*500);
  for(unsigned i=0;i<8;i++)assert(memory[i]==0xa5 && memory[sizeof memory-1-i]==0xa5);
  draw("Not charging\n",true,false,1000);
@@ -88,8 +110,10 @@ int main(void){
 }
 ''')
 
-    def test_copy_makes_no_charge_claim_and_hints_follow_the_button(self):
-        text = (ROOT / 'tools/graphics/offline-charge-art.h').read_text()
-        assert '#define CHG_HINT' in text
+    def test_rescue_curve_matches_production_profile(self):
+        profile = json.loads((ROOT / 'buildroot/board/y2/production-overlay/etc/y2linux/battery-profile.json').read_text())
         source = (ROOT / 'tools/production/offline-charge.c').read_text()
-        self.assertIn('never a claimed state of charge', source)
+        rows = re.findall(r'\{(\d+),(\d+),(\d+)\},', source)
+        self.assertEqual([[int(v)*1000, int(p)] for v,p,_ in rows], profile['voltage_soc'])
+        self.assertEqual([[int(v)*1000, int(r)] for v,_,r in rows], profile['voltage_resistance_milliohm'])
+        self.assertIn(f"int drop = {profile['charging_offset_uv']};", source)
